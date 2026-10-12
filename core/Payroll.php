@@ -188,7 +188,24 @@ function bo_payroll_compute(string $month): array {
   $hasEffectiveLeave=false;foreach($indexes as $i)if((float)$items[$i]['leave_effective_days']>0){$hasEffectiveLeave=true;break;}
   $daily=$hasEffectiveLeave?bo_payroll_daily_sales_weights($month,$unitType,(string)$first['system_key']):['days'=>[],'total'=>0.0,'errors'=>[]];foreach($daily['errors'] as $er)$payrollErrors[]=$first['unit_name'].': '.$er;
   $dailyTotal=max(0,(float)($daily['total']??0));
-  foreach($indexes as $i){$leaveRaw=0.0;foreach((array)$items[$i]['leave_dates'] as $d)$leaveRaw+=(float)($daily['days'][$d]??0);$leaveRevenue=$dailyTotal>0?round((float)$first['revenue_base']*$leaveRaw/$dailyTotal,2):0.0;$items[$i]['leave_revenue']=$leaveRevenue;$items[$i]['eligible_revenue']=round(max(0,(float)$first['revenue_base']-$leaveRevenue),2);$key=(string)$items[$i]['employee_key'];if(!empty($scheduleLeave['missing_schedule_dates'][$key]))$payrollErrors[]=$items[$i]['employee_name'].': ada tanggal periode cuti yang belum memiliki jadwal Kerja/Libur final.';}
+  if($hasEffectiveLeave&&!empty($daily['errors']))$payrollErrors[]=$first['unit_name'].': perhitungan berbasis tanggal tidak lengkap karena sumber penjualan harian gagal dibaca.';
+  // Omset cuti adalah nominal penjualan AKTUAL pada setiap tanggal cuti efektif.
+  // Jangan menormalkan omset cuti terhadap total bulanan: normalisasi hanya dipakai
+  // untuk membagi pool insentif per hari, bukan untuk menampilkan omset cuti.
+  foreach($indexes as $i){
+   $leaveRaw=0.0;$leaveBreakdown=[];
+   foreach((array)$items[$i]['leave_dates'] as $d){
+    $amount=round(max(0,(float)($daily['days'][$d]??0)),2);
+    $leaveRaw+=$amount;$leaveBreakdown[$d]=$amount;
+   }
+   $leaveRevenue=round($leaveRaw,2);
+   $items[$i]['leave_revenue']=$leaveRevenue;
+   $items[$i]['leave_revenue_daily']=$leaveBreakdown;
+   $items[$i]['eligible_revenue']=round(max(0,(float)$first['revenue_base']-$leaveRevenue),2);
+   $key=(string)$items[$i]['employee_key'];
+   if(!empty($scheduleLeave['missing_schedule_dates'][$key]))$payrollErrors[]=$items[$i]['employee_name'].': ada tanggal periode cuti yang belum memiliki jadwal Kerja/Libur final.';
+   if($dailyTotal>0&&$leaveRevenue>(float)$first['revenue_base']+0.01)$payrollErrors[]=$items[$i]['employee_name'].': total omset aktual selama cuti melebihi basis omset payroll; periksa konsistensi sumber omset dan pengurangan non-gaji.';
+  }
   $allocatedGross=0.0;
   if($hasEffectiveLeave&&$dailyTotal>0&&$incentivePool>0){
    $dayRows=$daily['days'];$dayAllocated=0.0;$dayKeys=array_keys($dayRows);$lastDay=end($dayKeys);
