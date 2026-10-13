@@ -105,19 +105,48 @@ function bo_payroll_schedule_leave_map(string $month): array {
 function bo_payroll_sales_date($v): string {
  $v=trim((string)$v);if($v==='')return '';$d=substr($v,0,10);return preg_match('/^\d{4}-\d{2}-\d{2}$/',$d)?$d:'';
 }
+/**
+ * A sales_list response can stop at 200 rows while returning ok=true.
+ * Bisect the requested range until each response is demonstrably below that cap.
+ * A successfully queried date without rows is a VERIFIED zero, not missing data.
+ */
+function bo_payroll_fetch_sales_interval(array $conn,string $start,string $end,array &$days,array &$verified,array &$errors): void {
+ $res=bo_api_request_connection($conn,'api/backoffice/sales_list.php',['start_date'=>$start,'end_date'=>$end]);
+ $name=(string)($conn['system_name']??$conn['system_key']??'Unit');
+ if(empty($res['ok'])){$errors[]=$name.': gagal mengambil omset '.$start.' s.d. '.$end.' ('.(string)($res['message']??'API gagal').')';return;}
+ $payload=bo_ops_payload($res);
+ if(!isset($payload['rows'])||!is_array($payload['rows'])){$errors[]=$name.': respons transaksi tanpa rows pada '.$start.' s.d. '.$end;return;}
+ $rows=$payload['rows'];
+ // Do not rely on an undocumented page parameter. Split by calendar date to
+ // prevent silent truncation by the upstream default query limit.
+ $reportedTotal=(int)($payload['total_rows']??$payload['total_count']??$payload['pagination']['total']??0);
+ if(count($rows)>=200||$reportedTotal>count($rows)){
+  if($start===$end){$errors[]=$name.': transaksi '.$start.' mencapai batas respons API ('.count($rows).' baris); omset tidak dapat diverifikasi.';return;}
+  $mid=date('Y-m-d',strtotime($start.' +'.intdiv((int)((strtotime($end)-strtotime($start))/86400),2).' days'));
+  $next=date('Y-m-d',strtotime($mid.' +1 day'));
+  bo_payroll_fetch_sales_interval($conn,$start,$mid,$days,$verified,$errors);
+  bo_payroll_fetch_sales_interval($conn,$next,$end,$days,$verified,$errors);
+  return;
+ }
+ $sub=[];
+ foreach($rows as $r){if(!is_array($r))continue;$d=bo_payroll_sales_date($r['date']??'');if($d===''||$d<$start||$d>$end){$errors[]=$name.': tanggal transaksi tidak valid pada respons '.$start.' s.d. '.$end;return;}$sub[$d]=($sub[$d]??0.0)+max(0,(float)($r['total']??0));}
+ for($d=$start;$d<=$end;$d=date('Y-m-d',strtotime($d.' +1 day'))){$verified[$d]=true;$days[$d]=round((float)($sub[$d]??0.0),2);}
+}
 function bo_payroll_daily_sales_weights(string $month,string $unitType,string $systemKey): array {
  static $cache=[];$ck=$month.'|'.$unitType.'|'.$systemKey;if(isset($cache[$ck]))return $cache[$ck];
- $start=$month.'-01';$end=date('Y-m-t',strtotime($start));$days=[];$errors=[];$connections=[];
+ $start=$month.'-01';$end=date('Y-m-t',strtotime($start));$days=[];$errors=[];$verified=[];$connections=[];
  if($unitType==='store')foreach(bo_connections_by_type('adena') as $c){if((string)($c['system_key']??'')===$systemKey)$connections[]=$c;}
  elseif($unitType==='dapur')foreach(bo_connections_by_type('dapur') as $c){if((string)($c['system_key']??'')===$systemKey)$connections[]=$c;}
  elseif($unitType==='backoffice')$connections=bo_connections_by_type('adena');
+ if(!$connections)$errors[]='Koneksi penjualan untuk '.$unitType.' / '.$systemKey.' tidak tersedia.';
  foreach($connections as $conn){
-  $res=bo_api_request_connection($conn,'api/backoffice/sales_list.php',['start_date'=>$start,'end_date'=>$end]);
-  if(empty($res['ok'])){$errors[]=(string)($conn['system_name']??$conn['system_key']??'Unit').': '.(string)($res['message']??'transaksi harian gagal dibaca');continue;}
-  $payload=bo_ops_payload($res);
-  foreach((array)($payload['rows']??[]) as $r){if(!is_array($r))continue;$d=bo_payroll_sales_date($r['date']??'');if($d===''||$d<$start||$d>$end)continue;$days[$d]=($days[$d]??0.0)+max(0,(float)($r['total']??0));}
+  $unitDays=[];$unitVerified=[];$unitErrors=[];
+  bo_payroll_fetch_sales_interval($conn,$start,$end,$unitDays,$unitVerified,$unitErrors);
+  foreach($unitErrors as $error)$errors[]=$error;
+  foreach($unitDays as $d=>$amount)$days[$d]=round(($days[$d]??0.0)+$amount,2);
+  foreach($unitVerified as $d=>$ok)$verified[$d]=($verified[$d]??true)&&$ok;
  }
- ksort($days);return $cache[$ck]=['days'=>$days,'total'=>array_sum($days),'errors'=>$errors];
+ ksort($days);return $cache[$ck]=['days'=>$days,'total'=>array_sum($days),'verified'=>$verified,'errors'=>array_values(array_unique($errors))];
 }
 
 function bo_payroll_financial_map(string $month,array $unitSettings): array {
@@ -210,12 +239,12 @@ function bo_payroll_compute(string $month): array {
   // Omset cuti adalah omset aktual tanggal cuti (tidak diprorata/ditimbang).
   $storeExcelKpi=($unitType==='store'&&$incentiveMethod==='kpi');
   if($storeExcelKpi&&$hasEffectiveLeave){
-   if($dailyTotal<=0)$payrollErrors[]=$first['unit_name'].': data omset harian cuti tidak tersedia.';
+   if($dailyTotal<=0&&!empty($daily['errors']))$payrollErrors[]=$first['unit_name'].': data omset harian cuti belum terverifikasi.';
    foreach($indexes as $i){
     if((float)$items[$i]['leave_effective_days']<=0)continue;
     foreach($items[$i]['leave_dates'] as $leaveDate){
-     if(!array_key_exists($leaveDate,$daily['days'])){
-      $payrollErrors[]=$items[$i]['employee_name'].': data transaksi tanggal cuti '.$leaveDate.' tidak ditemukan; verifikasi apakah benar omset nol.';
+     if(empty($daily['verified'][$leaveDate])){
+      $payrollErrors[]=$items[$i]['employee_name'].': omset tanggal cuti '.$leaveDate.' belum berhasil diverifikasi (bukan dianggap nol).';
      }
     }
    }
