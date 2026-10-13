@@ -206,8 +206,40 @@ function bo_payroll_compute(string $month): array {
    if(!empty($scheduleLeave['missing_schedule_dates'][$key]))$payrollErrors[]=$items[$i]['employee_name'].': ada tanggal periode cuti yang belum memiliki jadwal Kerja/Libur final.';
    if($dailyTotal>0&&$leaveRevenue>(float)$first['revenue_base']+0.01)$payrollErrors[]=$items[$i]['employee_name'].': total omset aktual selama cuti melebihi basis omset payroll; periksa konsistensi sumber omset dan pengurangan non-gaji.';
   }
+  // Excel toko KPI: setiap pegawai memakai budget masing-masing, tanpa redistribusi.
+  // Omset cuti adalah omset aktual tanggal cuti (tidak diprorata/ditimbang).
+  $storeExcelKpi=($unitType==='store'&&$incentiveMethod==='kpi');
+  if($storeExcelKpi&&$hasEffectiveLeave){
+   if($dailyTotal<=0)$payrollErrors[]=$first['unit_name'].': data omset harian cuti tidak tersedia.';
+   foreach($indexes as $i){
+    if((float)$items[$i]['leave_effective_days']<=0)continue;
+    foreach($items[$i]['leave_dates'] as $leaveDate){
+     if(!array_key_exists($leaveDate,$daily['days'])){
+      $payrollErrors[]=$items[$i]['employee_name'].': data transaksi tanggal cuti '.$leaveDate.' tidak ditemukan; verifikasi apakah benar omset nol.';
+     }
+    }
+   }
+  }
   $allocatedGross=0.0;
-  if($hasEffectiveLeave&&$dailyTotal>0&&$incentivePool>0){
+  if($storeExcelKpi){
+   $regularAllocated=0.0;$lastRegular=null;
+   foreach($indexes as $i){
+    $isLeave=(float)$items[$i]['leave_effective_days']>0;
+    $effectiveBudget=$isLeave?round((float)$items[$i]['eligible_revenue']*(float)$first['payroll_percentage']/100,2):$budget;
+    $effectivePool=max(0,round($effectiveBudget-$fixed,2));
+    $items[$i]['effective_payroll_budget']=$effectiveBudget;
+    $items[$i]['effective_incentive_pool']=$effectivePool;
+    $w=max(0,(float)$items[$i]['kpi_score']);
+    $gross=$weightTotal>0?round($effectivePool*$w/$weightTotal,2):0.0;
+    $items[$i]['incentive_gross']=$gross;
+    $items[$i]['performance_incentive']=$gross;
+    $items[$i]['leave_deduction']=$isLeave&&$weightTotal>0?max(0,round($incentivePool*$w/$weightTotal-$gross,2)):0.0;
+    $allocatedGross+=$gross;
+    // Pembulatan selisih satuan hanya pada penerima non-cuti, bukan redistribusi cuti.
+    if(!$isLeave&&$w>0){$regularAllocated+=$gross;$lastRegular=$i;}
+   }
+   // Tidak melakukan balancing agar angka per karyawan mengikuti ROUND Excel.
+  } elseif($hasEffectiveLeave&&$dailyTotal>0&&$incentivePool>0){
    $dayRows=$daily['days'];$dayAllocated=0.0;$dayKeys=array_keys($dayRows);$lastDay=end($dayKeys);
    foreach($dayRows as $date=>$raw){$dayPool=($date===$lastDay)?round($incentivePool-$dayAllocated,2):round($incentivePool*((float)$raw/$dailyTotal),2);$dayAllocated+=$dayPool;if($dayPool<=0)continue;
     $recipients=[];$den=0.0;foreach($indexes as $i){if(!empty($scheduleLeave['effective_dates'][(string)$items[$i]['employee_key']][$date]))continue;$w=$incentiveMethod==='equal'?1.0:max(0,(float)$items[$i]['kpi_score']);if($w>0){$recipients[$i]=$w;$den+=$w;}}
