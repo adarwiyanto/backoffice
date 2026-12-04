@@ -5,6 +5,78 @@ function bo_norm_email(?string $email): string {
   return strtolower(trim((string)$email));
 }
 
+/** Email ganda pada banyak penempatan: satu penempatan dipilih lokal di BO.
+ * Tidak pernah menimpa is_active milik API sistem sumber.
+ */
+function bo_employee_choice_ready(): bool {
+  return function_exists('bo_table_exists') && bo_table_exists('bo_employee_primary_assignments');
+}
+function bo_employee_assignment_filter_sql(string $assignmentAlias='a',string $personAlias='p'): string {
+  if(!bo_employee_choice_ready()) return '';
+  // Satu pilihan untuk email yang muncul di >=2 penempatan termasuk
+  // akun pegawai Back Office yang memiliki email sama.
+  return " AND (COALESCE(TRIM({$personAlias}.email_norm),'')=''
+    OR ((SELECT COUNT(*) FROM bo_employee_assignments ax
+          WHERE ax.person_id={$personAlias}.id AND ax.is_active=1
+          AND LOWER(TRIM(COALESCE(ax.role_key,''))) NOT IN ('owner','superadmin'))
+      + (SELECT COUNT(*) FROM bo_users ux WHERE ux.is_active=1 AND LOWER(TRIM(COALESCE(ux.role_key,'')))='admin'
+          AND LOWER(TRIM(COALESCE(ux.email,'')))={$personAlias}.email_norm))<=1
+    OR EXISTS(SELECT 1 FROM bo_employee_primary_assignments pa
+        WHERE pa.person_id={$personAlias}.id AND pa.assignment_id={$assignmentAlias}.id))";
+}
+function bo_employee_admin_filter_sql(string $adminAlias='u'): string {
+  if(!bo_employee_choice_ready()) return '';
+  // Admin BO yang emailnya juga dipakai pegawai toko/dapur wajib dipilih
+  // secara eksplisit agar tidak muncul sebagai THP orang yang sama dua kali.
+  return " AND (COALESCE(TRIM({$adminAlias}.email),'')=''
+    OR NOT EXISTS(
+       SELECT 1 FROM bo_employee_people p
+       JOIN bo_employee_assignments a ON a.person_id=p.id AND a.is_active=1
+         AND LOWER(TRIM(COALESCE(a.role_key,''))) NOT IN ('owner','superadmin')
+       WHERE p.email_norm=LOWER(TRIM({$adminAlias}.email))
+         AND p.is_active=1 AND p.manually_disabled=0)
+    OR EXISTS(SELECT 1 FROM bo_employee_people p
+       JOIN bo_employee_primary_assignments pa ON pa.person_id=p.id
+       WHERE p.email_norm=LOWER(TRIM({$adminAlias}.email))
+         AND pa.bo_user_id={$adminAlias}.id))";
+}
+function bo_employee_assignment_conflicts(): array {
+  if(!bo_employee_choice_ready()) return [];
+  $people=bo_exec("SELECT p.id,p.canonical_name,p.email_norm,
+       pa.assignment_id selected_assignment_id,pa.bo_user_id selected_bo_user_id,
+       (SELECT COUNT(*) FROM bo_users u
+         WHERE u.is_active=1 AND LOWER(TRIM(COALESCE(u.role_key,'')))='admin'
+          AND LOWER(TRIM(COALESCE(u.email,'')))=p.email_norm) admin_count
+      FROM bo_employee_people p
+      JOIN bo_employee_assignments a ON a.person_id=p.id AND a.is_active=1
+        AND LOWER(TRIM(COALESCE(a.role_key,''))) NOT IN ('owner','superadmin')
+      LEFT JOIN bo_employee_primary_assignments pa ON pa.person_id=p.id
+      WHERE p.is_active=1 AND p.manually_disabled=0
+        AND COALESCE(TRIM(p.email_norm),'')<>''
+      GROUP BY p.id,p.canonical_name,p.email_norm,pa.assignment_id,pa.bo_user_id
+      HAVING COUNT(DISTINCT a.id)+admin_count>1
+      ORDER BY p.canonical_name")->fetchAll()?:[];
+  foreach($people as &$p){
+    $p['assignments']=bo_exec("SELECT id,source_system,system_key,system_name,external_employee_id,role_key,role_label,location,is_active
+       FROM bo_employee_assignments WHERE person_id=? AND is_active=1
+       AND LOWER(TRIM(COALESCE(role_key,''))) NOT IN ('owner','superadmin')
+       ORDER BY system_name,id",[(int)$p['id']])->fetchAll()?:[];
+    $p['bo_users']=bo_exec("SELECT id,name,username,role_key FROM bo_users
+       WHERE is_active=1 AND LOWER(TRIM(COALESCE(role_key,'')))='admin'
+       AND LOWER(TRIM(COALESCE(email,'')))=? ORDER BY name",[(string)$p['email_norm']])->fetchAll()?:[];
+    $ids=array_map(static fn($a)=>(int)$a['id'],$p['assignments']);
+    $adminIds=array_map(static fn($a)=>(int)$a['id'],$p['bo_users']);
+    $p['resolved']=(in_array((int)($p['selected_assignment_id']??0),$ids,true)
+       ||in_array((int)($p['selected_bo_user_id']??0),$adminIds,true));
+  }
+  unset($p);
+  return $people;
+}
+
+function bo_employee_unresolved_conflicts(): array {
+  return array_values(array_filter(bo_employee_assignment_conflicts(),static fn($p)=>!$p['resolved']));
+}
+
 function bo_employee_identity_key(array $row,string $systemKey): string {
   $email=bo_norm_email($row['email'] ?? '');
   if($email!=='') return 'email:'.$email;
@@ -34,7 +106,8 @@ function bo_sync_employee_row(array $conn,array $row): void {
       email=IF(VALUES(email)<>'',VALUES(email),email),
       email_norm=IF(VALUES(email_norm)<>'',VALUES(email_norm),email_norm),
       phone=IF(VALUES(phone)<>'',VALUES(phone),phone),
-      is_active=VALUES(is_active),
+      -- API penempatan lain boleh saja nonaktif; status master dihitung
+      -- ulang dari seluruh penempatan (bukan last-writer-wins).
       last_seen_at=NOW(),
       updated_at=NOW()",[$name,$email,$emailNorm,$phone,$identity,$active]);
   $person=bo_exec('SELECT id FROM bo_employee_people WHERE identity_key=? LIMIT 1',[$identity])->fetch();
@@ -59,6 +132,9 @@ function bo_sync_employee_row(array $conn,array $row): void {
         (string)($row['location'] ?? ''),$active,(int)($row['activity_count'] ?? 0),
         json_encode($row,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)
       ]);
+  // Jika akun sama ada di Bangka dan Belitung, sync terakhir tak boleh
+  // menonaktifkan person bila masih ada penempatan lain yang aktif.
+  bo_exec('UPDATE bo_employee_people SET is_active=IF(EXISTS(SELECT 1 FROM bo_employee_assignments aa WHERE aa.person_id=? AND aa.is_active=1),1,0) WHERE id=?',[(int)$person['id'],(int)$person['id']]);
 }
 
 function bo_sync_employees(?array $onlyConn=null): array {

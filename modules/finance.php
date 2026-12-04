@@ -280,6 +280,7 @@ $csrf=bo_fin_token();
 
 <?php elseif($view==='payroll'): ?>
 <?php
+$payrollPrimaryUnresolved=bo_employee_choice_ready()?bo_employee_unresolved_conflicts():[];
 $payrollReady=bo_payroll_schema_ready();$payrollUnits=$payrollReady?bo_payroll_unit_settings($month):[];$payrollEmpSettings=$payrollReady?bo_payroll_employee_settings($month):[];
 $payrollProductRows=$payrollReady?bo_payroll_product_period_rows($month):[];
 $payrollAssignments=$payrollReady?bo_payroll_assignment_rows():[];$payrollAdmins=$payrollReady?bo_payroll_admin_rows():[];$payrollRun=$payrollReady?bo_payroll_run($month):null;
@@ -306,6 +307,7 @@ if($payrollReady){
 ?>
 <?php if(!$payrollReady): ?><div class="alert danger">Pastikan migrasi <b>db/20261204_011_payroll_snapshot_lock.sql</b> dan <b>db/20261204_012_payroll_excel_special_products.sql</b> telah terpasang.</div><?php else: ?>
 <div class="alert"><b>Periode payroll: <?=e($month)?></b>. Seluruh omset, KPI, % penggajian, % admin, gaji pokok, lembur, Bagian Admin, PPh 21, punishment, kasbon, Draft dan Final dibaca dari snapshot tersimpan bulan ini. Saat membuka bulan baru, komponen tetap otomatis diwarisi dari periode tersimpan sebelumnya; punishment dan kasbon selalu mulai dari 0. Insentif Dapur 20% kehadiran dan 80% poin pekerjaan sesuai Excel. Cuti dihitung dari tanggal aktual di menu Pegawai: hanya hari yang jadwal finalnya Kerja menjadi cuti efektif. Pool insentif dibagi per tanggal sesuai omset harian dan proporsi KPI/metode unit; tidak ada potongan cuti langsung dan tidak ada redistribusi manual. Hari Libur tetap hak pegawai. Terlambat/pulang cepat tetap koreksi tersendiri. Unit Toko mengikuti metode KPI/Tanpa KPI; Back Office mengikuti konfigurasi yang berlaku.</div>
+<?php if($payrollPrimaryUnresolved): ?><div class="alert danger section"><b>PERLU PILIH PENEMPATAN PEGAWAI:</b> Ada <?=count($payrollPrimaryUnresolved)?> pegawai dengan email sama di beberapa unit yang belum ditentukan lokasi aktifnya: <?=e(implode(', ',array_column($payrollPrimaryUnresolved,'canonical_name')))?>. <a href="?p=employees&amp;month=<?=e($month)?>#konflikEmailPegawai">Buka menu Pegawai</a>. Simpan/Hitung Ulang Draft payroll akan ditolak sampai pilihan selesai.</div><?php endif; ?>
 <?php if($payrollLocked): ?>
 <?php if($payrollIntegrity===false): ?><div class="alert danger section"><b>PERINGATAN INTEGRITAS:</b> Snapshot Final/Paid saat ini berbeda dari arsip versi terakhir. Jangan gunakan untuk pembayaran sampai perubahan di database diperiksa.</div><?php endif; ?>
 <div class="alert section"><b>TERKUNCI — <?=e(strtoupper((string)$payrollRun['status']))?></b>. Semua nominal di bawah berasal dari database periode <?=e($month)?>, tanpa perhitungan ulang. Pengubahan pengaturan payroll periode ini ditolak.</div>

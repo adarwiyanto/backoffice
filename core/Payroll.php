@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__.'/OperationalSummary.php';
+require_once __DIR__.'/Sync.php';
 
 function bo_payroll_column_exists(string $table,string $column): bool {
  try{$st=bo_exec('SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?',[$table,$column]);return (int)$st->fetchColumn()>0;}catch(Throwable $e){return false;}
@@ -67,8 +68,8 @@ function bo_payroll_seed_period(string $month): void {
 }
 function bo_payroll_unit_settings(string $month): array {bo_payroll_seed_period($month);$rows=bo_exec("SELECT * FROM bo_payroll_unit_period_settings WHERE payroll_month=? ORDER BY FIELD(unit_type,'store','dapur','backoffice'),unit_name",[$month])->fetchAll()?:[];$out=[];foreach($rows as $r)$out[bo_payroll_unit_key((string)$r['unit_type'],(string)$r['system_key'])]=$r;return $out;}
 function bo_payroll_employee_settings(string $month): array {bo_payroll_seed_period($month);$rows=bo_exec('SELECT * FROM bo_payroll_employee_period_settings WHERE payroll_month=?',[$month])->fetchAll()?:[];$out=[];foreach($rows as $r){if((int)($r['assignment_id']??0)>0)$out['assignment:'.(int)$r['assignment_id']]=$r;elseif((int)($r['bo_user_id']??0)>0)$out['admin:'.(int)$r['bo_user_id']]=$r;}return $out;}
-function bo_payroll_assignment_rows(): array {return bo_exec("SELECT a.id assignment_id,a.person_id,a.source_system,a.system_key,a.system_name,a.external_employee_id,a.username,a.role_key,a.role_label,a.location,a.is_active assignment_active,p.canonical_name,p.email,p.phone,p.is_active person_active,p.manually_disabled FROM bo_employee_assignments a JOIN bo_employee_people p ON p.id=a.person_id WHERE a.is_active=1 AND p.is_active=1 AND p.manually_disabled=0 AND LOWER(TRIM(COALESCE(a.role_key,''))) NOT IN ('owner','superadmin') ORDER BY a.source_system,a.system_name,p.canonical_name")->fetchAll()?:[];}
-function bo_payroll_admin_rows(): array {if(!bo_table_exists('bo_users'))return [];return bo_exec("SELECT id,name,username,email,role_key,is_active FROM bo_users WHERE is_active=1 AND LOWER(TRIM(role_key))='admin' ORDER BY name")->fetchAll()?:[];}
+function bo_payroll_assignment_rows(): array {return bo_exec("SELECT a.id assignment_id,a.person_id,a.source_system,a.system_key,a.system_name,a.external_employee_id,a.username,a.role_key,a.role_label,a.location,a.is_active assignment_active,p.canonical_name,p.email,p.phone,p.is_active person_active,p.manually_disabled FROM bo_employee_assignments a JOIN bo_employee_people p ON p.id=a.person_id WHERE a.is_active=1 AND p.is_active=1 AND p.manually_disabled=0 AND LOWER(TRIM(COALESCE(a.role_key,''))) NOT IN ('owner','superadmin')".bo_employee_assignment_filter_sql()." ORDER BY a.source_system,a.system_name,p.canonical_name")->fetchAll()?:[];}
+function bo_payroll_admin_rows(): array {if(!bo_table_exists('bo_users'))return [];return bo_exec("SELECT u.id,u.name,u.username,u.email,u.role_key,u.is_active FROM bo_users u WHERE u.is_active=1 AND LOWER(TRIM(u.role_key))='admin'".bo_employee_admin_filter_sql()." ORDER BY u.name")->fetchAll()?:[];}
 
 function bo_payroll_local_kpi_maps(string $month): array {
  $maps=['store'=>[],'backoffice'=>[],'errors'=>[]];
@@ -461,6 +462,13 @@ function bo_payroll_save_run(string $month,int $userId,bool $finalize=false): in
  if(!bo_payroll_valid_month($month))throw new RuntimeException('Periode payroll tidak valid.');
  if($finalize)return bo_payroll_finalize_saved_run($month,$userId);
  bo_payroll_assert_editable_month($month);
+ if(bo_employee_choice_ready()){
+   $unresolved=bo_employee_unresolved_conflicts();
+   if($unresolved){
+     $names=implode(', ',array_map(static fn($p)=>(string)$p['canonical_name'],$unresolved));
+     throw new RuntimeException('Ada pegawai dengan email sama di beberapa cabang belum dipilih penempatan aktifnya: '.$names.'. Buka menu Pegawai untuk menentukan satu penempatan sebelum menghitung ulang payroll.');
+   }
+ }
  $calc=bo_payroll_compute($month);
  if(empty($calc['items']))throw new RuntimeException('Tidak ada pegawai untuk disimpan sebagai Draft.');
  bo_db()->beginTransaction();
@@ -497,8 +505,31 @@ function bo_payroll_finalize_saved_run(string $month,int $userId): int {
   $r=bo_exec('SELECT * FROM bo_payroll_runs WHERE payroll_month=? LIMIT 1 FOR UPDATE',[$month])->fetch();
   if(!$r)throw new RuntimeException('Simpan Draft dan periksa nominalnya sebelum Final & Kunci.');
   if((string)$r['status']!=='draft')throw new RuntimeException('Payroll sudah terkunci.');
+  if(bo_employee_choice_ready()){
+    $conflicts=bo_employee_assignment_conflicts();
+    foreach($conflicts as $person){
+      if(!$person['resolved'])throw new RuntimeException('Pilih penempatan pegawai email ganda '.(string)$person['canonical_name'].' sebelum Final & Kunci.');
+    }
+  }
   $r['items']=bo_exec('SELECT * FROM bo_payroll_items WHERE run_id=? ORDER BY id',[(int)$r['id']])->fetchAll()?:[];
   if(!$r['items'])throw new RuntimeException('Draft tidak memiliki rincian pegawai.');
+  // Draft lama mungkin menyimpan beberapa penempatan orang yang sama.
+  // Setelah pilihan cabang diubah, wajib Hitung Ulang Draft secara eksplisit
+  // sebelum final, agar slip historis tidak dikunci dengan pegawai ganda.
+  if(bo_employee_choice_ready()){
+    foreach($conflicts as $person){
+      $ids=array_map(static fn($a)=>(int)$a['id'],$person['assignments']);
+      $adminIds=array_map(static fn($a)=>(int)$a['id'],$person['bo_users']);
+      foreach($r['items'] as $item){
+        $assignment=(int)($item['assignment_id']??0);
+        $boUser=(int)($item['bo_user_id']??0);
+        if(($assignment>0 && in_array($assignment,$ids,true) && $assignment!==(int)$person['selected_assignment_id'])
+            ||($boUser>0 && in_array($boUser,$adminIds,true) && $boUser!==(int)$person['selected_bo_user_id'])){
+          throw new RuntimeException('Draft masih memiliki penempatan lama untuk '.(string)$person['canonical_name'].'. Pilih cabang/BO yang benar, Hitung Ulang & Simpan Draft, lalu baru Final & Kunci.');
+        }
+      }
+    }
+  }
   $snapshot=json_decode((string)($r['snapshot_json']??''),true);
   if(!is_array($snapshot)||!isset($snapshot['financial'],$snapshot['unit_summary'])){
    throw new RuntimeException('Snapshot Draft tidak lengkap. Simpan Draft setelah verifikasi sebelum Final & Kunci.');
