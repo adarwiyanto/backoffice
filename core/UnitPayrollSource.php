@@ -215,7 +215,7 @@ function pu_collect(string $month,string $unit,array $cfg,?array $financial=null
         pu_sales_days($conn,$month.'-01',$end,$catalog,$rules,$days,$seen);
         $sum=0; foreach($days as $d) $sum+=$d['regular']+array_sum($d['products']);
         if($sum!==$gross) throw new DomainException('Omset harian berbeda dengan financial_summary bulanan.');
-        foreach($rules as $key=>$rule) if($key!=='c:kemasan' && !array_key_exists($key,$cfg['special_sales']??[])) $issues[]='Konfirmasi nominal omset manual untuk '.$rule['name'].' (isi 0 jika tidak ada).';
+        foreach($rules as $key=>$rule) if(!array_key_exists($key,$cfg['special_sales']??[])) $issues[]='Konfirmasi nominal omset manual untuk '.$rule['name'].' (isi 0 jika tidak ada).';
         $days=pu_manual_sales_days($days,$rules,$cfg['special_sales']??[]);
         $kpi=bo_payroll_local_kpi_maps($month)['store']; $leave=bo_payroll_schedule_leave_map($month);
         foreach($people as $id=>&$row) {

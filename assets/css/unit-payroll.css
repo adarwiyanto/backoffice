@@ -9,3 +9,5 @@ body.payroll-page{background:#f0f6fb}.payroll-page .topbar{background:#087bd3;co
 
 
 @media(max-width:960px){.payroll-page.sidebar-open .topbar{z-index:45}.payroll-page.sidebar-open .topbar>*:not(.hamb){visibility:hidden}.payroll-page.sidebar-open .topbar{background:transparent;box-shadow:none;pointer-events:none}.payroll-page.sidebar-open .hamb{pointer-events:auto}}
+
+.pu .special-table{min-width:390px}.pu .sales-amount{width:125px;text-align:right;font-variant-numeric:tabular-nums}.pu .sales-footer{justify-content:flex-end;margin-top:12px}.pu .rule-table{min-width:340px}.pu .rule-rate{display:flex;justify-content:flex-end;gap:5px;align-items:center}.pu .rule-rate input{width:76px;text-align:right}.pu .danger{color:#a2231b}.pu .rule-heading{margin:18px 0 8px}.pu #rules .formgrid{padding:12px 0}.pu .panels:has(.special-table){grid-template-columns:minmax(0,1fr) minmax(0,1.5fr)}

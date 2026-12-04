@@ -40,21 +40,20 @@ function pu_split(int $pool,array $weights): array {
     }
     return $out;
 }
-/** Keep actual daily gross and packaging intact; distribute monthly manual amounts
- * using actual product-day weights first, then remaining non-packaging capacity. */
+/** Keep actual daily gross intact; distribute all monthly manual amounts
+ * using actual product-day weights first, then remaining daily capacity. */
 function pu_manual_sales_days(array $days,array $rules,array $manual): array {
     $capacity=$weights=[];
     foreach($days as $date=>&$day) {
         $capacity[$date]=$day['regular'];
         foreach($day['products'] as $key=>$amount) {
-            if($key==='c:kemasan') continue;
             $capacity[$date]+=$amount; $weights[$key][$date]=$amount;
             unset($day['products'][$key]);
         }
     } unset($day);
     $amounts=[];
-    foreach($rules as $key=>$rule) if($key!=='c:kemasan') $amounts[$key]=pu_integer($manual[$key]??0);
-    if(array_sum($amounts)>array_sum($capacity)) throw new DomainException('Omset khusus manual melebihi omset setelah dikurangi Kemasan.');
+    foreach($rules as $key=>$rule) $amounts[$key]=pu_integer($manual[$key]??0);
+    if(array_sum($amounts)>array_sum($capacity)) throw new DomainException('Omset khusus manual melebihi omset total.');
     ksort($amounts,SORT_STRING);
     foreach($amounts as $key=>$amount) {
         $shares=pu_split($amount,$weights[$key]??[]); $used=0;
@@ -199,3 +198,35 @@ function pu_calculate(array $input,array $cfg): array {
     return ['input'=>$input,'config'=>$cfg,'rows'=>$rows,'totals'=>$totals,'daily_pools'=>$dayLedger,'products'=>$products,'errors'=>array_values(array_unique($errors))];
 }
 
+
+/** Independent budget preview; missing inputs remain null, never silently zero. */
+function pu_live_budget(string $unit, array $cfg, ?int $gross, array $branches, array $people): array {
+    $basis=$gross; $special=$unit==='belitung'?0:null; $budget=$admin=null;
+    if($unit==='belitung') {
+        $sum=0; $complete=true;
+        foreach($cfg['rules'] as $key=>$rule) {
+            if(!array_key_exists($key,$cfg['special_sales'])) { $complete=false; continue; }
+            $n=pu_integer($cfg['special_sales'][$key]); $sum+=$n; $special+=pu_percent($n,$rule['rate']);
+        }
+        $basis=$complete && $gross!==null && $sum<=$gross?$gross-$sum:null;
+        if(!$complete || ($gross!==null && $sum>$gross)) $special=null;
+    } elseif($unit==='dapur') $basis=$gross!==null && $gross>=$cfg['deduction']?$gross-$cfg['deduction']:null;
+    if($unit==='bo') {
+        $budget=0; $admin=0;
+        foreach(['belitung','bangka'] as $region) {
+            if(!isset($branches[$region],$cfg[$region]) || $branches[$region]<$cfg['ded_'.$region]) { $budget=null; break; }
+            $budget+=pu_percent($branches[$region]-$cfg['ded_'.$region],$cfg[$region]);
+        }
+    } elseif($basis!==null) { $budget=pu_percent($basis,$cfg['rate']); $admin=pu_percent($basis,$cfg['admin']); }
+    $base=$overtime=$people?0:null;
+    foreach($people as $row) {
+        foreach(['base','overtime'] as $field) {
+            if(!isset($row[$field])) $$field=null;
+            elseif($$field!==null) $$field+=pu_integer($row[$field]);
+        }
+    }
+    $casual=$unit==='dapur'?$cfg['casual']:0;
+    $balance=isset($budget,$base,$overtime)?$budget-$base-$overtime-$casual:null;
+    $pool=$balance===null?null:max(0,$balance); $deficit=$balance===null?null:max(0,-$balance);
+    return compact('gross','basis','budget','admin','base','overtime','casual','pool','special','deficit');
+}

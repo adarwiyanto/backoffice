@@ -34,6 +34,42 @@
     d.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => { if (discard()) d.close(); }));
   });
   root.querySelectorAll('form[method="post"]').forEach(form => form.addEventListener('submit', () => { changed = false; }));
+  const sales = [...root.querySelectorAll('.sales-amount')];
+  if (sales.length) {
+    const form = document.getElementById('pu-sales');
+    const pct = (amount, rate) => Math.floor((amount * Math.round(Number(rate)*100)+5000)/10000);
+    const show = (key, value) => root.querySelectorAll(`[data-live-key="${key}"]`).forEach(el => el.textContent = value === null ? '—' : money(value));
+    function preview() {
+      let sum = 0, special = 0, complete = true, valid = true;
+      sales.forEach(input => {
+        const raw = input.value;
+        const n = Number(raw.replace(/\./g, ''));
+        const ok = /^(?:[0-9]+|[0-9]{1,3}(?:\.[0-9]{3})+)$/.test(raw) && Number.isSafeInteger(n) && n <= 1e12;
+        if (raw !== '' && !ok) valid = false;
+        if (!ok) complete = false;
+        const amount = ok ? pct(n,input.dataset.rate) : null;
+        input.closest('tr').querySelector('[data-line-incentive]').textContent = amount === null ? '—' : money(amount);
+        if (ok) { sum += n; special += amount; }
+      });
+      const b = data.budgetPreview, gross = b.gross;
+      const excess = gross != null && sum > gross;
+      const basis = complete && !excess && gross != null ? gross - sum : null;
+      const budget = basis === null ? null : pct(basis,data.budgetRates.rate);
+      const balance = budget !== null && b.base != null && b.overtime != null ? budget-b.base-b.overtime : null;
+      show('basis',basis); show('budget',budget); show('admin',basis === null ? null : pct(basis,data.budgetRates.admin));
+      show('special',complete && !excess ? special : null); show('pool',balance === null ? null : Math.max(0,balance)); show('deficit',balance === null ? null : Math.max(0,-balance));
+      form.querySelector('[data-sales-total]').textContent = complete ? money(sum) : '—';
+      form.querySelector('button.primary').disabled = !valid || excess || gross == null;
+    }
+    sales.forEach(input => input.addEventListener('input', () => {
+      if (/^[0-9.]*$/.test(input.value)) {
+        const raw = input.value.replace(/\./g, '');
+        input.value = raw.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+      }
+      changed = true; preview();
+    }));
+    preview();
+  }
   function employee(d) {
     const form = d.querySelector('form');
     const key = form.elements.employee.value;

@@ -133,9 +133,12 @@ function pu_mutate(string $month,string $unit,array $post,int $uid): string {
                 if($unit!=='belitung') throw new DomainException('Omset khusus hanya untuk Belitung.');
                 $cfg['special_sales']=[];
                 foreach($cfg['rules'] as $key=>$r) {
-                    if($r['kind']==='category' && pu_pack($r['value'])) continue;
-                    $cfg['special_sales'][$key]=pu_integer($post['sales'][$key]??null);
+                    $raw=$post['sales'][$key]??'';
+                    if($raw==='') continue;
+                    if(!is_string($raw) || !preg_match('/^(?:[0-9]+|[0-9]{1,3}(?:\.[0-9]{3})+)$/D',$raw)) throw new DomainException('Format omset tidak valid.');
+                    $cfg['special_sales'][$key]=pu_integer(str_replace('.','',(string)$raw));
                 }
+                if(array_sum($cfg['special_sales'])>pu_financial_source($month,$unit)['gross']) throw new DomainException('Omset khusus melebihi omset total.');
                 break;
             case 'catalog':
                 if($unit!=='belitung') throw new DomainException('Master ini khusus Belitung.');
@@ -150,7 +153,7 @@ function pu_mutate(string $month,string $unit,array $post,int $uid): string {
                     if(!$rule || ($rule['kind']==='category' && pu_pack($rule['value']))) throw new DomainException('Kategori kemasan wajib dikecualikan.');
                     unset($cfg['rules'][$key],$cfg['special_sales'][$key]); break;
                 }
-                $catalog=$cfg['catalog']??$snap['input']['catalog']??pu_catalog(pu_connections($unit)[$unit]);
+                $catalog=$cfg['catalog']??$snap['input']['catalog']??($rule?[]:pu_catalog(pu_connections($unit)[$unit]));
                 foreach($catalog as $p) {
                     if($key==='p:'.$p['id']) {
                         if(pu_pack($p['category'])) throw new DomainException('Kemasan tidak menerima insentif.');
@@ -161,6 +164,11 @@ function pu_mutate(string $month,string $unit,array $post,int $uid): string {
                 if(!$rule) throw new DomainException('Pilih aturan dari master produk atau kategori.');
                 $rule['rate']=pu_rate($post['rate']??null);
                 if($rule['kind']==='category' && pu_pack($rule['value']) && $rule['rate']!=0) throw new DomainException('Tarif kemasan wajib nol.');
+                if($rule['kind']==='category' && pu_pack($rule['value']) && $key!=='c:kemasan') throw new DomainException('Gunakan aturan Kemasan yang sudah tersedia.');
+                foreach($catalog as $p) {
+                    $pk='p:'.$p['id']; $ck='c:'.strtolower($p['category']);
+                    if(($key===$pk && isset($cfg['rules'][$ck])) || ($key===$ck && isset($cfg['rules'][$pk]))) throw new DomainException('Aturan produk dan kategori bertumpuk.');
+                }
                 $cfg['rules'][$key]=$rule;
                 break;
             default: throw new DomainException('Aksi payroll tidak dikenal.');
