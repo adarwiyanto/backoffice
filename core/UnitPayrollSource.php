@@ -60,7 +60,7 @@ function pu_default_config(string $month,string $unit): array {
         $p=json_decode($prior['config_json'],true,512,JSON_THROW_ON_ERROR);
         if(!$old || $prior['payroll_month']>=$old['payroll_month']) foreach(['rate','admin','belitung','bangka'] as $f) $cfg[$f]=$p[$f];
         $cfg['rules']=$p['rules']; $cfg['inherited_from']=$prior['payroll_month'];
-        foreach($p['components'] as $id=>$values) $cfg['components'][$id]=array_intersect_key($values,array_flip(['base','health','labor','eligible']));
+        foreach(($p['components']??[]) as $id=>$values) if(!empty($p['edited'][$id]) || !empty($p['inherited_from'])) $cfg['components'][$id]=array_intersect_key($values,array_flip(['base','health','labor','eligible']));
     }
     return $cfg;
 }
@@ -80,10 +80,16 @@ function pu_roster(string $month,string $unit,array $cfg,bool $all=false): array
     $unitChoices=pu_connections($unit);
     foreach($people as $p) {
         $isAdmin=isset($p['bo_user_id']); $id=bo_payroll_employee_key($p['assignment_id']??null,$p['bo_user_id']??null);
-        $belongs=$unit==='bo'?$isAdmin:(!$isAdmin && $p['source_system']===($unit==='dapur'?'dapur':'adena') && $p['system_key']===($unitChoices[$unit]['system_key']??null));
-        $s=$legacy[$id]??$master[$id]??[]; $values=$cfg['components'][$id]??[];
-        if(isset($cfg['inherited_from']) && ($s['payroll_month']??'')>$cfg['inherited_from'] && empty($cfg['edited'][$id])) $values=[];
-        $eligible=(int)($values['eligible']??$s['is_eligible']??1);
+        $belongs=$unit==='bo'?$isAdmin:(!$isAdmin && $p['system_key']===($unitChoices[$unit]['system_key']??null));
+        $period=$legacy[$id]??[]; $m=$master[$id]??[];
+        $fixed=$period?:$m;
+        if($m && (!$period || ($m['updated_at']??$m['created_at']??'')>($period['updated_at']??$period['created_at']??''))) $fixed=$m;
+        $values=$cfg['components'][$id]??[];
+        if(empty($cfg['edited'][$id]) && $fixed) {
+            $sourceMonth=substr(($fixed['updated_at']??$fixed['created_at']??''),0,7);
+            if(empty($cfg['inherited_from']) || max($sourceMonth,$fixed['payroll_month']??'')>$cfg['inherited_from']) $values=[];
+        }
+        $eligible=(int)($values['eligible']??$fixed['is_eligible']??1);
         if(!$eligible && !$all) continue;
         $identity=$isAdmin?'user:'.$p['bo_user_id']:'person:'.$p['person_id'];
         $ids=[hash('sha256',$identity)];
@@ -94,9 +100,12 @@ function pu_roster(string $month,string $unit,array $cfg,bool $all=false): array
         $row=['name'=>$p['canonical_name'],'role'=>$p['role_label']??$p['role_key'],'identities'=>$ids,'source_key'=>$p['system_key'],'external_id'=>$p['external_employee_id']??null,'eligible'=>$eligible];
         $map=['base'=>'base_salary','overtime'=>'overtime','health'=>'bpjs_kesehatan','labor'=>'bpjs_ketenagakerjaan','tax'=>'pph21','penalty'=>'punishment','loan'=>'kasbon','late'=>'late_early_deduction'];
         foreach(PU_FIELDS as $f=>$label) {
-            $carry=in_array($f,['base','health','labor'],true) || ($s['payroll_month']??null)===$month;
-            $row[$f]=pu_integer($values[$f]??($carry?($s[$map[$f]??'']??0):0));
+            $carry=in_array($f,['base','health','labor'],true);
+            $source=$carry?$fixed:((($period['payroll_month']??null)===$month)?$period:[]);
+            $raw=$values[$f]??$source[$map[$f]??'']??($f==='base'?null:0);
+            $row[$f]=$raw===null?null:pu_integer($raw);
         }
+        if($eligible && $row['base']===null) $issues[]='Gaji pokok belum diatur untuk '.$row['name'].'.';
         $rows[$id]=$row;
     }
     foreach($rows as $id=>$row) foreach($row['identities'] as $hash) if(count($seen[$hash])>1) $issues[]='Penempatan ganda untuk '.$row['name'].'. Periksa SDM.';
@@ -112,6 +121,7 @@ function pu_roster(string $month,string $unit,array $cfg,bool $all=false): array
             if($unit==='bo' && bo_exec("SELECT COUNT(*) FROM bo_employee_people p JOIN bo_users u ON LOWER(TRIM(u.email))=p.email_norm WHERE p.id=? AND p.email_norm<>'' AND u.is_active=1",[$future['person_id']])->fetchColumn()) $issues[]='Penempatan Back Office belum berlaku untuk periode ini.';
         }
     }
+    if(!$rows) $issues[]='Tidak ada pegawai aktif untuk unit ini. Periksa sinkronisasi Pegawai dan penempatan SDM.';
     ksort($rows,SORT_STRING);
     return [$rows,array_values(array_unique($issues))];
 }

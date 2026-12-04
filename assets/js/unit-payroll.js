@@ -119,7 +119,7 @@
     render();
   }
   function detail(id) {
-    const r=data.rows[id]; const d=document.getElementById('detail'); const box=d.querySelector('[data-content]');
+    const r=data.displayRows[id]; const d=document.getElementById('detail'); const box=d.querySelector('[data-content]');
     box.replaceChildren();
     const title=document.createElement('h3');title.textContent=r.name+' · '+r.role;box.append(title);
     const dl=document.createElement('dl');
@@ -129,7 +129,7 @@
       const a=document.createElement('dt'),b=document.createElement('dd');a.textContent=label;b.textContent=key==='points'?r[key]:money(r[key]);dl.append(a,b);
     });
     box.append(dl);
-    Object.entries(r.daily).forEach(([date,v])=>{
+    Object.entries(r.daily || {}).forEach(([date,v])=>{
       const line=document.createElement('details'),summary=document.createElement('summary'),p=document.createElement('p');
       summary.textContent=date+' · '+v.status;
       const items=['Omset reguler '+money(v.regular_sales),'Omset khusus '+money(v.special_sales),'Omset pengurang '+money(v.lost_sales)];
