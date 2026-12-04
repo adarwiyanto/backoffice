@@ -103,7 +103,8 @@
     const rawCap = (data.locked ? data.totals : data.budgetPreview)[d.id === 'admin_split' ? 'admin' : 'pool'];
     const available = rawCap !== null && rawCap !== undefined;
     const cap = available ? rawCap : 0;
-    const saved = data.alloc[d.id];
+    const fixedEqual = data.unit === 'belitung' && d.id === 'admin_split' && !data.locked;
+    const saved = fixedEqual ? null : data.alloc[d.id];
     let mode = saved?.mode || 'equal';
     const form = d.querySelector('form');
     const rows = [...d.querySelectorAll('tr[data-id]')].map(tr => ({
@@ -125,14 +126,16 @@
         const amount = Number(r.amt.value);
         const percentage = cap ? amount * 100 / cap : 0;
         if (active !== r.pct) r.pct.value = Number(percentage.toFixed(6));
-        r.pick.disabled = data.locked;
-        r.amt.disabled = r.pct.disabled = data.locked || !r.pick.checked;
+        r.pick.disabled = data.locked || fixedEqual;
+        r.amt.disabled = r.pct.disabled = data.locked || fixedEqual || !r.pick.checked;
         if (r.pick.checked) {
           valid &&= r.amt.value !== '' && Number.isSafeInteger(amount) && amount >= 0 && r.pct.checkValidity() && r.pct.value!=='';
           values.push({id:r.id,amount,percentage});
           sum += amount;
         }
       });
+      all.disabled = data.locked || fixedEqual;
+      d.querySelector('[data-equal]').disabled = data.locked || fixedEqual;
       all.checked = rows.length > 0 && selected().length === rows.length;
       all.indeterminate = selected().length > 0 && !all.checked;
       const left = cap - sum;
@@ -145,7 +148,7 @@
       form.elements.allocation.value = JSON.stringify({mode,rows:values});
     }
     rows.forEach(r => {
-      r.pick.checked = saved ? Object.hasOwn(saved.rows,r.id) : d.id === 'incentive_split';
+      r.pick.checked = saved ? Object.hasOwn(saved.rows,r.id) : (d.id === 'incentive_split' || fixedEqual);
       r.amt.value = saved?.rows[r.id] || 0;
       r.pick.onchange = () => { if (mode === 'equal') equal(); render(); };
       r.amt.oninput = () => { mode = 'manual'; render(); };
@@ -154,6 +157,7 @@
     all.onchange = () => { rows.forEach(r => {r.pick.checked=all.checked;}); if(mode==='equal') equal(); render(); };
     d.querySelector('[data-equal]').onclick = () => { mode='equal'; equal(); render(); changed=true; };
     if (mode==='equal') equal();
+    if (data.locked && data.unit==='belitung' && d.id==='admin_split') rows.forEach(r => { r.pick.checked=true; r.amt.value=data.rows[r.id]?.admin ?? 0; });
     render();
   }
   function detail(id) {
@@ -161,7 +165,7 @@
     box.replaceChildren();
     const title=document.createElement('h3');title.textContent=r.name+' · '+r.role;box.append(title);
     const dl=document.createElement('dl');
-    const labels={...data.fields,points:'KPI',regular:'Insentif reguler',special:'Insentif produk khusus',admin:'Bagian admin',lost_sales:'Omset pengurang',effective_sales:'Omset efektif',thp:'Take home pay'};
+    const labels={...data.fields,points:'KPI',regular:'Insentif reguler',special:'Insentif produk khusus',incentive:'Total insentif',admin:'Bagian admin',lost_sales:'Omset pengurang',effective_sales:'Omset efektif',thp:'Take home pay'};
     Object.entries(labels).forEach(([key,label])=>{
       if(r[key]===undefined || r[key]===null) return;
       const a=document.createElement('dt'),b=document.createElement('dd');a.textContent=label;b.textContent=key==='points'?r[key]:money(r[key]);dl.append(a,b);

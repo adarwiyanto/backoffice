@@ -1,5 +1,5 @@
 <?php
-$ui=['rows'=>$rows,'displayRows'=>$displayRows,'all'=>$all,'fields'=>PU_FIELDS,'presence'=>$cfg['presence']??[],
+$ui=['unit'=>$unit,'rows'=>$rows,'displayRows'=>$displayRows,'all'=>$all,'fields'=>PU_FIELDS,'presence'=>$cfg['presence']??[],
      'locked'=>$locked,'totals'=>$t,'budgetPreview'=>$budgetPreview,'budgetRates'=>['rate'=>$cfg['rate']??null,'admin'=>$cfg['admin']??null],'alloc'=>['admin_split'=>$cfg['admin_split'],'incentive_split'=>$cfg['incentive_split']]];
 ?>
 <script type="application/json" id="pu-data"><?=json_encode($ui,JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_THROW_ON_ERROR)?></script>
@@ -24,7 +24,7 @@ if($unit==='dapur'){pu_num('casual','Gaji tenaga harian',$cfg['casual']);pu_num(
 <?php for($i=1;$i<=(int)date('t',strtotime($month.'-01'));$i++):$date=$month.'-'.sprintf('%02d',$i);?><label><?=e($date)?><select name="day[<?=e($date)?>]" data-day="<?=e($date)?>"><option value="">Belum dikonfirmasi</option><option value="hadir">Masuk</option><option value="absen">Absen sehari penuh</option></select></label><?php endfor;?></div></div><?php pu_footer($locked||!$all);?></form></dialog><?php endif;?>
 <?php foreach(['admin_split'=>'Pembagian Admin','incentive_split'=>'Pembagian Insentif'] as $key=>$label):if(($key==='admin_split'&&!$hasAdmin)||($key==='incentive_split'&&$kpi))continue;?>
 <dialog id="<?=e($key)?>" class="allocation"><?php pu_head($label);?><form method="post"><?php pu_fields($key);?><input type="hidden" name="allocation"><div class="inside"><div class="metrics"><div class="metric"><small>Anggaran</small><strong data-cap></strong></div><div class="metric"><small>Total dialokasikan</small><strong data-used></strong></div><div class="metric"><small>Sisa anggaran</small><strong data-left></strong></div></div>
-<p>Pilih penerima dan sesuaikan persentase atau nominalnya.</p><div class="split-head"><b><?=count($displayRows)?> pegawai</b><button type="button" data-equal <?=$locked?'disabled':''?>>Bagi Rata</button></div>
+<p><?=($unit==='belitung' && $key==='admin_split')?'Otomatis sama rata untuk semua pegawai berhak, termasuk pegawai cuti.':'Pilih penerima dan sesuaikan persentase atau nominalnya.'?></p><div class="split-head"><b><?=count($displayRows)?> pegawai</b><button type="button" data-equal <?=$locked?'disabled':''?>>Bagi Rata</button></div>
 <div class="scroll"><table><thead><tr><th><input type="checkbox" data-all aria-label="Pilih semua" <?=$locked?'disabled':''?>></th><th>Nama pegawai</th><th>Jabatan</th><th>Persentase</th><th>Nominal</th></tr></thead><tbody>
 <?php foreach($displayRows as $id=>$r):?><tr data-id="<?=e($id)?>"><td><input type="checkbox" data-pick aria-label="<?=e('Pilih '.$r['name'])?>"></td><td><?=e($r['name'])?></td><td><?=e($r['role'])?></td><td><input type="number" data-pct step="any" min="0" max="100" aria-label="Persentase"></td><td><input type="number" data-amt step="1" min="0" aria-label="Nominal rupiah"></td></tr><?php endforeach;?></tbody>
 <tfoot><tr><th colspan="3">Total</th><td data-total-pct></td><td data-total-amt></td></tr></tfoot></table></div></div><?php pu_footer($locked);?></form></dialog><?php endforeach;?>

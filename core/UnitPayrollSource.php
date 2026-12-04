@@ -190,6 +190,33 @@ function pu_financial_source(string $month,string $unit): array {
     }
     return compact('conns','branches','gross','sources');
 }
+// Draft scores may be calculated, but payroll cannot be validated until KPI is final.
+function pu_belitung_kpi(string $month): array {
+    $out=[];
+    foreach(bo_exec("SELECT id,assignment_id,final_score,status,total_weight FROM bo_kpi_assessments WHERE assessment_month=? AND scope_key='store' ORDER BY id",[$month])->fetchAll() as $r) {
+        if(!is_numeric($r['final_score']) || $r['final_score']<0 || abs((float)$r['total_weight']-100)>.01) continue;
+        $id=(int)$r['assignment_id'];
+        if(($out[$id]['status']??null)==='final' && $r['status']!=='final') continue;
+        $out[$id]=$r;
+    }
+    return $out;
+}
+// Infer attendance only when the SDM monthly count exactly reconciles with
+// complete schedules, known leave and explicit attendance exceptions.
+function pu_belitung_presence(array $days,array $schedule,array $leave,array $actual,?float $attendance): array {
+    $status=[]; $known=0; $unknown=[]; $complete=true;
+    foreach($days as $date=>$d) {
+        $sched=$schedule[$date]??null; $a=$actual[$date]??null;
+        if(!in_array($sched,['work','off'],true)) { $status[$date]='belum'; $complete=false; continue; }
+        if($sched==='off') $status[$date]=$a==='hadir'?'hadir':'libur';
+        elseif(isset($leave[$date])) $status[$date]='cuti';
+        elseif(in_array($a,['hadir','absen'],true)) $status[$date]=$a;
+        else { $status[$date]='belum'; $unknown[]=$date; }
+        if($status[$date]==='hadir') $known++;
+    }
+    if($complete && $attendance!==null && abs($attendance-$known-count($unknown))<.00001) foreach($unknown as $date) $status[$date]='hadir';
+    return $status;
+}
 function pu_collect(string $month,string $unit,array $cfg,?array $financial=null): array {
     [$people,$issues]=pu_roster($month,$unit,$cfg);
     $financial=$financial??pu_financial_source($month,$unit);
@@ -216,25 +243,34 @@ function pu_collect(string $month,string $unit,array $cfg,?array $financial=null
     if($unit==='belitung') {
         $catalog=pu_catalog($conn); $end=date('Y-m-t',strtotime($month.'-01')); $seen=[];
         for($date=$month.'-01';$date<=$end;$date=date('Y-m-d',strtotime($date.' +1 day'))) $days[$date]=['date'=>$date,'regular'=>0,'products'=>[]];
-        pu_sales_days($conn,$month.'-01',$end,$catalog,$rules,$days,$seen);
+        try {
+            pu_sales_days($conn,$month.'-01',$end,$catalog,$rules,$days,$seen);
+            $sources['belitung_daily_method']='item';
+        } catch(DomainException $e) {
+            // Manual monthly product inputs do not require item-level API support.
+            // Only fall back for missing response fields, never for inconsistent totals.
+            if(!str_contains($e->getMessage(),'rincian item transaksi') && !str_contains($e->getMessage(),'tanggal/ringkasan transaksi tidak lengkap')) throw $e;
+            $fallback=bo_payroll_daily_sales_weights($month,'store',$conn['system_key']);
+            if($fallback['errors']) throw new DomainException(implode(' ',$fallback['errors']));
+            $rules=$cfg['rules'];
+            foreach($days as $date=>&$d) {
+                if(empty($fallback['verified'][$date])) throw new DomainException('Omset harian belum terverifikasi: '.$date);
+                $d=['date'=>$date,'regular'=>pu_integer($fallback['days'][$date]??null),'products'=>[]];
+            } unset($d);
+            $sources['belitung_daily_method']='proportional_manual';
+        }
         $sum=0; foreach($days as $d) $sum+=$d['regular']+array_sum($d['products']);
         if($sum!==$gross) throw new DomainException('Omset harian Rp '.number_format($sum,0,',','.').' berbeda dengan omset bulanan Rp '.number_format($gross,0,',','.').' (selisih Rp '.number_format($gross-$sum,0,',','.').').');
         foreach($rules as $key=>$rule) if(!array_key_exists($key,$cfg['special_sales']??[])) $issues[]='Konfirmasi nominal omset manual untuk '.$rule['name'].' (isi 0 jika tidak ada).';
         $days=pu_manual_sales_days($days,$rules,$cfg['special_sales']??[]);
-        $kpi=bo_payroll_local_kpi_maps($month)['store']; $leave=bo_payroll_schedule_leave_map($month);
+        $kpi=pu_belitung_kpi($month); $leave=bo_payroll_schedule_leave_map($month);
         foreach($people as $id=>&$row) {
-            $row['points']=$kpi[(int)substr($id,11)]['final_score']??null;
-            foreach($days as $date=>$d) {
-                $sched=$leave['schedule'][$id][$date]??null; $actual=$cfg['presence'][$id][$date]??null;
-                $schedule[$id][$date]=$sched;
-                $status[$id][$date]=match(true) {
-                    $sched==='off'=>$actual==='hadir'?'hadir':'libur',
-                    $sched!=='work'=>'belum',
-                    isset($leave['effective_dates'][$id][$date])=>'cuti',
-                    in_array($actual,['hadir','absen'],true)=>$actual,
-                    default=>'belum'
-                };
-            }
+            $assessment=$kpi[(int)substr($id,11)]??null;
+            $row['points']=$assessment['final_score']??null;
+            $row['kpi_status']=$assessment['status']??null;
+            if($assessment && $assessment['status']!=='final') $issues[]='KPI '.$row['name'].' masih Draft; finalisasi di menu KPI sebelum validasi payroll.';
+            foreach($days as $date=>$d) $schedule[$id][$date]=$leave['schedule'][$id][$date]??null;
+            $status[$id]=pu_belitung_presence($days,$schedule[$id],$leave['effective_dates'][$id]??[],$cfg['presence'][$id]??[],isset($row['attendance_days'])?(float)$row['attendance_days']:null);
         }
         unset($row);
     }

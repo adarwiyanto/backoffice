@@ -53,7 +53,7 @@ if(!$locked) {
     try {
         if($unit!=='bo') $attendancePreview=bo_payroll_attendance_map($month,$unit==='dapur'?'dapur':'store');
         $leavePreview=bo_payroll_schedule_leave_map($month);
-        $local=$unit==='belitung'?bo_payroll_local_kpi_maps($month)['store']:[];
+        $local=$unit==='belitung'?pu_belitung_kpi($month):[];
         $dapur=$unit==='dapur'?bo_payroll_dapur_kpi_map($month):[];
         if(!empty($dapur['errors'])) $sourceErrors=array_merge($sourceErrors,$dapur['errors']);
         foreach($all as $id=>$r) {
@@ -118,6 +118,7 @@ function pu_metrics(array $list, string $key=""): void {foreach($list as $label=
 <?php foreach($legacy['items'] as $it):?><p><?=e($it['employee_name_snapshot'])?> · <?=e(pu_rp($it['take_home']))?> <a href="payroll_slip.php?<?=e(http_build_query(['month'=>$month,'assignment_id'=>$it['assignment_id'],'bo_user_id'=>$it['bo_user_id']]))?>">Slip lama</a></p><?php endforeach;?></div></details><?php endif;?>
 <?php if(!$legacyLocked):?>
 <?php if(!$locked):?><div class="notice">Data sumber aktual · <?=e(date('d/m/Y H:i'))?>. Anggaran aktual; THP tetap mengikuti revisi tersimpan.<?php if($sourceChanged):?> Data sumber berubah; Hitung Ulang dan validasi kembali.<?php endif;?></div>
+<?php if(($live['sources']['belitung_daily_method']??null)==='proportional_manual'):?><div class="notice">API hanya menyediakan omzet harian. Omzet produk khusus manual dialokasikan proporsional terhadap omzet harian terverifikasi.</div><?php endif;?>
 <?php foreach(array_unique($sourceErrors) as $error):?><div class="notice warning"><?=e($error)?> · Data tidak dianggap nol.</div><?php endforeach;?><?php endif;?>
 <div class="metrics"><?php
 $metrics=match($unit){
@@ -143,7 +144,7 @@ foreach($metrics as $label=>$key) pu_metrics([$label=>match($key){'gross'=>$sour
 <details class="panel" open><summary>Rincian Gaji Pegawai</summary><div class="inside"><div class="actions">
 <?php pu_button('components','Komponen Gaji',$locked);if($hasAdmin)pu_button('admin_split','Pembagian Admin',$locked);if(!$kpi)pu_button('incentive_split','Pembagian Insentif',$locked);
 if($kpi)pu_button('kpi','Lihat KPI', $locked && !$snap);if($unit==='belitung')pu_button('presence','Kehadiran harian',$locked); if(!$locked && $unit!=='bo')pu_button('attendance_live','Absensi SDM');?></div>
-<?php if(!$locked && !$snap):?><div class="notice">Belum ada revisi perhitungan. Atur pembagian admin, simpan perubahan, lalu tekan Hitung Ulang. Jika gagal, lihat pesan di atas.</div><?php endif;?><?php if(!$locked):?><p>Nama, komponen gaji dan KPI: data aktual. Insentif dan THP: revisi terakhir, belum dihitung jika kosong.</p><?php endif;?><div class="scroll"><table class="employees"><thead><tr><th class="wide">No</th><th>Nama pegawai</th><th class="wide">Jabatan</th>
+<?php if(!$locked && !$snap):?><div class="notice">Belum ada revisi perhitungan. Periksa data sumber, simpan perubahan, lalu tekan Hitung Ulang. Jika gagal, lihat pesan di atas.</div><?php endif;?><?php if(!$locked):?><p>Nama, komponen gaji dan KPI: data aktual. Insentif dan THP: revisi terakhir, belum dihitung jika kosong.</p><?php endif;?><div class="scroll"><table class="employees"><thead><tr><th class="wide">No</th><th>Nama pegawai</th><th class="wide">Jabatan</th>
 <?php $cols=['base'=>'Gaji pokok']; if($kpi)$cols['points']='KPI';$cols+=array_diff_key(PU_FIELDS,['base'=>true]);$cols['regular']=$kpi?'Insentif KPI':'Insentif reguler';if($unit==='belitung')$cols+=['special'=>'Produk khusus','incentive'=>'Total insentif'];if($hasAdmin)$cols['admin']='Admin';$cols['thp']='THP';
 foreach($cols as $key=>$label):?><th class="<?=in_array($key,['admin','thp'],true)?'':'wide'?>"><?=e($label)?></th><?php endforeach;?></tr></thead>
 <tbody><?php $i=0;foreach($displayRows as $id=>$r):?><tr><td class="wide"><?=++$i?></td><td><button type="button" class="name" data-detail="<?=e($id)?>"><?=e($r['name'])?></button></td><td class="wide"><?=e($r['role'])?></td><?php foreach($cols as $key=>$label):?><td class="<?=in_array($key,['admin','thp'],true)?'':'wide'?>"><?=$key==='points'?e((string)($r[$key]??'—')):pu_rp($r[$key]??null)?></td><?php endforeach;?></tr><?php endforeach;?></tbody><tfoot><tr><td class="wide"></td><th>Total</th><td class="wide"></td><?php foreach($cols as $key=>$label):?><td class="<?=in_array($key,['admin','thp'],true)?'':'wide'?>"><?=$displayRows && count(array_filter($displayRows,fn($r)=>isset($r[$key])))===count($displayRows)?($key==='points'?array_sum(array_column($displayRows,$key)):pu_rp(array_sum(array_column($displayRows,$key)))):'—'?></td><?php endforeach;?></tr></tfoot></table></div></div></details>

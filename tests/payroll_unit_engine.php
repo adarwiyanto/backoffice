@@ -20,7 +20,7 @@ foreach($people as $id=>$p) foreach($days as $d) $input['status'][$id][$d['date'
 $c=$cfg+['admin_split'=>['mode'=>'equal','rows'=>['e0'=>0,'e1'=>0]]];
 $s=pu_calculate($input,$c);
 foreach(['basis'=>300000000,'budget'=>15000000,'pool'=>4825000,'special'=>280000,'admin'=>1500000,'thp'=>16780000,'left_pool'=>0] as $key=>$n) same($s['totals'][$key],$n,$key);
-same($s['rows']['e0']['special'],56000,'khusus rata');same($s['rows']['e0']['admin'],750000,'admin terpilih');same($s['errors'],[],'valid');
+same($s['rows']['e0']['special'],56000,'khusus rata');same($s['rows']['e0']['admin'],300000,'admin sama rata semua pegawai');same($s['errors'],[],'valid');
 $input['status']['e0']['2026-11-01']='absen';$s=pu_calculate($input,$c);
 same($s['rows']['e0']['special'],50800,'khusus absen'); same($s['rows']['e1']['special'],57300,'khusus redistribusi');
 same($s['rows']['e0']['effective_sales'],290000000,'omset efektif');same($s['totals']['thp'],16780000,'konservasi');
@@ -52,5 +52,15 @@ for($i=1;$i<=5;$i++){
 $balanced=pu_calculate($tiny,array_replace($cfg,['rate'=>100]));
 same(array_column($balanced['rows'],'special'),[1,1,1,1,1],'pembulatan khusus lintas tanggal');
 same(array_column($balanced['rows'],'regular'),[1,1,1,1,1],'pembulatan reguler lintas tanggal');
+$example=$tiny; $example['days']=[['date'=>'2026-11-01','regular'=>1000000,'products'=>['p'=>23710]]]; $example['gross']=1023710;
+foreach($example['people'] as $id=>$p) $example['status'][$id]['2026-11-01']='hadir';
+$x=pu_calculate($example,array_replace($cfg,['rate'=>10,'admin'=>.5]));
+same(array_column($x['rows'],'special'),array_fill(0,5,4742),'Rp23710 rata');
+same(array_column($x['rows'],'admin'),array_fill(0,5,1000),'admin default');
+$example['status']['e0']['2026-11-01']='cuti';
+$x=pu_calculate($example,array_replace($cfg,['rate'=>10,'admin'=>.5]));
+same($x['rows']['e0']['admin'],1000,'cuti admin penuh');
+same($x['totals']['left_special'],0,'khusus terdistribusi');
+same($x['totals']['thp'],128710,'THP rekonsiliasi');
 echo "PASS $checks pemeriksaan mesin payroll\n";
 

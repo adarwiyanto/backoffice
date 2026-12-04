@@ -63,8 +63,10 @@ function pu_mutate(string $month,string $unit,array $post,int $uid): string {
         $snap=pu_snapshot($month,$unit,$rev);
         if($action==='calculate') {
             $input=pu_collect($month,$unit,$cfg);
-            pu_save_revision($month,$unit,++$rev,$uid,pu_calculate($input,$cfg));
+            $result=pu_calculate($input,$cfg);
+            pu_save_revision($month,$unit,++$rev,$uid,$result);
             $valid=null; $dirty=0; $message='Hasil revisi '.$rev.' tersimpan.';
+            if($unit==='belitung' && $result['errors']) $message.=' Belum siap validasi: '.implode(' ',array_slice($result['errors'],0,3));
         } elseif($action==='validate' || $action==='lock') {
             if(!$snap || $dirty) throw new DomainException('Hitung Ulang diperlukan sebelum melanjutkan.');
             // Recheck source at sign-off, regardless of the read-only GET preview.
@@ -104,6 +106,7 @@ function pu_mutate(string $month,string $unit,array $post,int $uid): string {
             }
             if(array_sum($amounts)>$limit || $percent>100.000001) throw new DomainException('Pembagian melebihi anggaran.');
             $cfg[$action]=['mode'=>$data['mode'],'rows'=>$amounts,'percentages'=>$percentages];
+            if($unit==='belitung' && $action==='admin_split') $cfg[$action]=null; // always equal across eligible roster
             $dirty=1; $valid=null; $event=['config'=>$cfg]; $message='Pembagian tersimpan. Hitung Ulang untuk memperbarui THP.';
         } else {
             switch($action) {

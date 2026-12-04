@@ -178,7 +178,8 @@ function pu_calculate(array $input,array $cfg): array {
     if($unit==='belitung') [$products,$dayLedger]=pu_belitung($input,$pool,$weights,$rows,$errors);
     elseif($unit==='dapur') $incentives=pu_split($pool,$weights);
     else $incentives=pu_alloc($pool,$rows,$cfg['incentive_split']??null,true,$errors);
-    $adminParts=pu_alloc($admin,$rows,$cfg['admin_split']??null,false,$errors);
+    $adminParts=$unit==='belitung' ? pu_split($admin,array_fill_keys(array_keys($rows),1))
+        : pu_alloc($admin,$rows,$cfg['admin_split']??null,false,$errors);
     foreach($rows as $id=>&$row) {
         if($unit!=='belitung') $row['regular']=$incentives[$id];
         $row['effective_sales']=$basis-$row['lost_sales'];
