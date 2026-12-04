@@ -1,0 +1,215 @@
+<?php
+declare(strict_types=1);
+require_once __DIR__.'/Payroll.php';
+require_once __DIR__.'/UnitPayrollEngine.php';
+
+function pu_region(string $key,string $name): string {
+    if(preg_match('/bangka|pangkal|pgk/i',$key.' '.$name)) return 'bangka';
+    if(preg_match('/belitung|tanjung.?pandan|tjq/i',$key.' '.$name) || $key==='adena') return 'belitung';
+    return ''; // Bazar dan koneksi selain empat unit payroll.
+}
+function pu_connections(string $unit): array {
+    $rows=bo_connections_by_type($unit==='dapur'?'dapur':'adena');
+    $out=[];
+    foreach($rows as $r) {
+        $region=$unit==='dapur'?'dapur':pu_region($r['system_key'],$r['system_name']);
+        if($region==='' || ($unit!=='bo' && $region!==$unit)) continue;
+        if(isset($out[$region])) throw new DomainException('Lebih dari satu koneksi aktif untuk '.$region.'.');
+        $out[$region]=$r;
+    }
+    return $out;
+}
+function pu_api(array $conn,string $endpoint,array $query): array {
+    $reply=bo_api_request_connection($conn,'api/backoffice/'.$endpoint.'.php',$query);
+    if(empty($reply['ok']) || !isset($reply['data']) || !is_array($reply['data'])) throw new DomainException('Data '.$endpoint.' dari '.$conn['system_name'].' tidak tersedia. Periksa pairing dan ulangi.');
+    return $reply['data'];
+}
+function pu_rules(): array {
+    $out=[];
+    foreach(['Sepiak'=>5,'Jajanan'=>1,'Kemasan'=>0] as $label=>$rate) {
+        $out['c:'.strtolower($label)]=['kind'=>'category','value'=>$label,'name'=>$label==='Kemasan'?'Kemasan / Plastik':$label,'rate'=>$rate];
+    }
+    return $out;
+}
+function pu_pack(string $label): bool {
+    return (bool)preg_match('~^(kemasan|plastik)(\s*(?:[/&-]|\s)\s*(kemasan|plastik))?$~iu',trim($label));
+}
+function pu_default_config(string $month,string $unit): array {
+    $cfg=['rate'=>['belitung'=>5,'bangka'=>8,'dapur'=>7,'bo'=>0][$unit],'admin'=>['belitung'=>.5,'bangka'=>0,'dapur'=>.3,'bo'=>0][$unit],
+        'belitung'=>null,'bangka'=>null,'ded_belitung'=>0,'ded_bangka'=>0,'deduction'=>0,'casual'=>0,'components'=>[],'presence'=>[],
+        'rules'=>$unit==='belitung'?pu_rules():[],'admin_split'=>null,'incentive_split'=>null];
+    $prior=bo_exec('SELECT payroll_month,config_json FROM bo_pay_unit_state WHERE unit_key=? AND payroll_month<? ORDER BY payroll_month DESC LIMIT 1',[$unit,$month])->fetch();
+    $conns=pu_connections($unit); $key=$unit==='bo'?'backoffice':($conns[$unit]['system_key']??'');
+    $type=match($unit){'bo'=>'backoffice','dapur'=>'dapur',default=>'store'};
+    $old=bo_exec('SELECT * FROM bo_payroll_unit_period_settings WHERE payroll_month<=? AND unit_type=? AND system_key=? ORDER BY payroll_month DESC LIMIT 1',[$month,$type,$key])->fetch();
+    if($old) {
+        if($unit==='bo') {
+            foreach(['belitung','bangka'] as $region) {
+                $cfg[$region]=$old['bo_'.$region.'_percentage']===null?null:(float)$old['bo_'.$region.'_percentage'];
+                if($old['payroll_month']===$month) $cfg['ded_'.$region]=pu_integer($old['bo_'.$region.'_non_salary_deduction']);
+            }
+        } else {
+            $cfg['rate']=(float)$old['pool_percentage']; $cfg['admin']=(float)$old['admin_percentage'];
+            if($unit==='dapur' && $old['payroll_month']===$month) {
+                $cfg['casual']=pu_integer($old['daily_worker_salary']); $cfg['deduction']=pu_integer($old['non_salary_revenue_deduction']);
+            }
+        }
+    }
+    if($prior) {
+        $p=json_decode($prior['config_json'],true,512,JSON_THROW_ON_ERROR);
+        if(!$old || $prior['payroll_month']>=$old['payroll_month']) foreach(['rate','admin','belitung','bangka'] as $f) $cfg[$f]=$p[$f];
+        $cfg['rules']=$p['rules']; $cfg['inherited_from']=$prior['payroll_month'];
+        foreach($p['components'] as $id=>$values) $cfg['components'][$id]=array_intersect_key($values,array_flip(['base','health','labor','eligible']));
+    }
+    return $cfg;
+}
+function pu_roster(string $month,string $unit,array $cfg,bool $all=false): array {
+    $rows=[]; $seen=[]; $issues=[];
+    $master=[];
+    if(bo_table_exists('bo_payroll_employee_settings')) {
+        foreach(bo_exec('SELECT * FROM bo_payroll_employee_settings WHERE created_at < DATE_ADD(?, INTERVAL 1 MONTH)',[$month.'-01'])->fetchAll() as $r) {
+            $master[bo_payroll_employee_key($r['assignment_id'],$r['bo_user_id'])]=$r;
+        }
+    }
+    $settings=bo_exec('SELECT * FROM bo_payroll_employee_period_settings WHERE payroll_month<=? ORDER BY payroll_month',[$month])->fetchAll();
+    $legacy=[];
+    foreach($settings as $s) $legacy[bo_payroll_employee_key($s['assignment_id'],$s['bo_user_id'])]=$s;
+    $people=bo_payroll_assignment_rows($month);
+    foreach(bo_payroll_admin_rows($month) as $admin) $people[]=['bo_user_id'=>$admin['id'],'canonical_name'=>$admin['name'],'role_key'=>$admin['role_key'],'email'=>$admin['email'],'system_key'=>'backoffice','source_system'=>'backoffice'];
+    $unitChoices=pu_connections($unit);
+    foreach($people as $p) {
+        $isAdmin=isset($p['bo_user_id']); $id=bo_payroll_employee_key($p['assignment_id']??null,$p['bo_user_id']??null);
+        $belongs=$unit==='bo'?$isAdmin:(!$isAdmin && $p['source_system']===($unit==='dapur'?'dapur':'adena') && $p['system_key']===($unitChoices[$unit]['system_key']??null));
+        $s=$legacy[$id]??$master[$id]??[]; $values=$cfg['components'][$id]??[];
+        if(isset($cfg['inherited_from']) && ($s['payroll_month']??'')>$cfg['inherited_from'] && empty($cfg['edited'][$id])) $values=[];
+        $eligible=(int)($values['eligible']??$s['is_eligible']??1);
+        if(!$eligible && !$all) continue;
+        $identity=$isAdmin?'user:'.$p['bo_user_id']:'person:'.$p['person_id'];
+        $ids=[hash('sha256',$identity)];
+        $email=strtolower(trim($p['email']??''));
+        if($email!=='') $ids[]=hash('sha256','email:'.$email);
+        foreach($ids as $hash) $seen[$hash][]=$id;
+        if(!$belongs) continue;
+        $row=['name'=>$p['canonical_name'],'role'=>$p['role_label']??$p['role_key'],'identities'=>$ids,'source_key'=>$p['system_key'],'external_id'=>$p['external_employee_id']??null,'eligible'=>$eligible];
+        $map=['base'=>'base_salary','overtime'=>'overtime','health'=>'bpjs_kesehatan','labor'=>'bpjs_ketenagakerjaan','tax'=>'pph21','penalty'=>'punishment','loan'=>'kasbon','late'=>'late_early_deduction'];
+        foreach(PU_FIELDS as $f=>$label) {
+            $carry=in_array($f,['base','health','labor'],true) || ($s['payroll_month']??null)===$month;
+            $row[$f]=pu_integer($values[$f]??($carry?($s[$map[$f]??'']??0):0));
+        }
+        $rows[$id]=$row;
+    }
+    foreach($rows as $id=>$row) foreach($row['identities'] as $hash) if(count($seen[$hash])>1) $issues[]='Penempatan ganda untuk '.$row['name'].'. Periksa SDM.';
+    foreach(bo_employee_unresolved_conflicts($month) as $conflict) {
+        foreach($conflict['assignments'] as $a) if($unit!=='bo' && ($a['system_key']??'')===($unitChoices[$unit]['system_key']??null)) $issues[]='Pilih penempatan aktif di SDM untuk '.$conflict['canonical_name'].'.';
+        foreach($conflict['bo_users'] as $a) if($unit==='bo') $issues[]='Pilih penempatan aktif di SDM untuk '.$conflict['canonical_name'].'.';
+    }
+    // A legacy primary row may reflect a placement whose first effective date is in the future.
+    if(bo_employee_placement_ready()) {
+        foreach(bo_exec('SELECT person_id FROM bo_employee_placement_effective GROUP BY person_id HAVING MIN(effective_from_month)>?',[$month])->fetchAll() as $future) {
+            $affected=bo_exec('SELECT system_key FROM bo_employee_assignments WHERE person_id=? AND is_active=1',[$future['person_id']])->fetchAll();
+            foreach($affected as $a) if(($unitChoices[$unit]['system_key']??null)===$a['system_key']) $issues[]='Penempatan pegawai belum berlaku untuk periode ini.';
+            if($unit==='bo' && bo_exec("SELECT COUNT(*) FROM bo_employee_people p JOIN bo_users u ON LOWER(TRIM(u.email))=p.email_norm WHERE p.id=? AND p.email_norm<>'' AND u.is_active=1",[$future['person_id']])->fetchColumn()) $issues[]='Penempatan Back Office belum berlaku untuk periode ini.';
+        }
+    }
+    ksort($rows,SORT_STRING);
+    return [$rows,array_values(array_unique($issues))];
+}
+function pu_catalog(array $conn): array {
+    $list=pu_api($conn,'products',[]);
+    if(!$list || count($list)>=1000) throw new DomainException('Master produk kosong atau mencapai batas API 1.000 produk.');
+    $out=[];
+    foreach($list as $r) {
+        $id=(int)($r['id']??0);
+        if(!$id || isset($out[$id]) || !isset($r['name'],$r['category'])) throw new DomainException('Master produk/kategori tidak lengkap.');
+        $out[$id]=['id'=>$id,'name'=>$r['name'],'category'=>trim($r['category'])];
+    }
+    return $out;
+}
+function pu_sales_days(array $conn,string $start,string $end,array $catalog,array &$rules,array &$days,array &$seen): void {
+    $p=pu_api($conn,'sales_list',['start_date'=>$start,'end_date'=>$end,'limit'=>500]);
+    if(($p['start_date']??null)!==$start || ($p['end_date']??null)!==$end || !isset($p['summary']['transactions'],$p['summary']['net_sales']) || !is_array($p['rows']??null)) throw new DomainException('Respons tanggal atau ringkasan penjualan tidak lengkap.');
+    if(count($p['rows'])>=500 || count($p['rows'])<(int)$p['summary']['transactions']) {
+        if($start===$end) throw new DomainException('Transaksi '.$start.' melebihi batas API.');
+        $mid=date('Y-m-d',intdiv(strtotime($start)+strtotime($end),2));
+        pu_sales_days($conn,$start,$mid,$catalog,$rules,$days,$seen);
+        pu_sales_days($conn,date('Y-m-d',strtotime($mid.' +1 day')),$end,$catalog,$rules,$days,$seen);
+        return;
+    }
+    $sum=0;
+    foreach($p['rows'] as $tx) {
+        $date=substr($tx['date']??'',0,10); $key=$tx['transaction_no']??'';
+        if($date<$start || $date>$end || !isset($days[$date]) || $key==='' || isset($seen[$key]) || ($tx['status']??'')!=='active' || !is_array($tx['items']??null)) throw new DomainException('Transaksi ambigu atau ganda pada periode aktif.');
+        $seen[$key]=true; $total=0;
+        foreach($tx['items'] as $line) {
+            $pid=(int)($line['product_id']??0); $prod=$catalog[$pid]??null;
+            if(!$prod) throw new DomainException('Produk transaksi belum tersedia dalam master: ID '.$pid.'.');
+            $amount=pu_integer($line['net']??null); $total+=$amount;
+            $cat='c:'.strtolower($prod['category']); $pk='p:'.$pid;
+            if(pu_pack($prod['category'])) {
+                $matched='c:kemasan';
+                $rules[$matched]=['kind'=>'category','value'=>'Kemasan','name'=>'Kemasan / Plastik','rate'=>0];
+            } else {
+                if(isset($rules[$pk],$rules[$cat])) throw new DomainException('Aturan produk dan kategori bertumpuk untuk '.$prod['name'].'.');
+                $matched=isset($rules[$pk])?$pk:(isset($rules[$cat])?$cat:null);
+            }
+            if($matched===null) $days[$date]['regular']+=$amount;
+            else $days[$date]['products'][$matched]=($days[$date]['products'][$matched]??0)+$amount;
+        }
+        if($total!==pu_integer($tx['total']??null)) throw new DomainException('Subtotal item berbeda dari transaksi '.$date.'.');
+        $sum+=$total;
+    }
+    if($sum!==pu_integer($p['summary']['net_sales'])) throw new DomainException('Omset item dan omset neto POS berbeda. Periksa retur dan rincian item '.$start.' s.d. '.$end.'.');
+}
+function pu_collect(string $month,string $unit,array $cfg): array {
+    [$people,$issues]=pu_roster($month,$unit,$cfg);
+    $conns=pu_connections($unit); $branches=[]; $gross=0; $sources=[];
+    foreach($unit==='bo'?['belitung','bangka']:[$unit] as $region) {
+        if(!isset($conns[$region])) throw new DomainException('Koneksi aktif belum tersedia untuk '.$region.'.');
+        $conn=$conns[$region]; $p=pu_api($conn,'financial_summary',['month'=>$month,'include_rows'=>0]);
+        if(($p['month']??null)!==$month) throw new DomainException('Periode omset tidak sesuai.');
+        if($unit==='dapur') {
+            $sources['distribution']=pu_integer($p['internal_distribution_value']??null);
+            $sources['external']=pu_integer($p['sales_revenue']??0);
+            $branches[$region]=$sources['distribution']+$sources['external'];
+        } else $branches[$region]=pu_integer($p['sales_revenue']??null);
+        $gross+=$branches[$region]; $sources[$region]=$conn['system_key'];
+    }
+    $days=$status=$schedule=$catalog=[]; $rules=$cfg['rules'];
+    if($unit==='dapur') {
+        $k=pu_api($conn,'kpi_dapur',['month'=>$month]);
+        if(($k['month']??null)!==$month || !is_array($k['employees']??null)) throw new DomainException('Respons KPI Dapur tidak sesuai periode.');
+        $points=[];
+        foreach($k['employees'] as $r) {
+            $id=$r['employee_id']??'';
+            if($id==='' || isset($points[$id]) || !is_numeric($r['total_points']??null) || $r['total_points']<0) throw new DomainException('Data poin Dapur tidak valid.');
+            $points[$id]=(float)$r['total_points'];
+        }
+        foreach($people as &$row) $row['points']=$points[$row['external_id']]??null;
+        unset($row);
+    }
+    if($unit==='belitung') {
+        $catalog=pu_catalog($conn); $end=date('Y-m-t',strtotime($month.'-01')); $seen=[];
+        for($date=$month.'-01';$date<=$end;$date=date('Y-m-d',strtotime($date.' +1 day'))) $days[$date]=['date'=>$date,'regular'=>0,'products'=>[]];
+        pu_sales_days($conn,$month.'-01',$end,$catalog,$rules,$days,$seen);
+        $sum=0; foreach($days as $d) $sum+=$d['regular']+array_sum($d['products']);
+        if($sum!==$gross) throw new DomainException('Omset harian berbeda dengan financial_summary bulanan.');
+        $kpi=bo_payroll_local_kpi_maps($month)['store']; $leave=bo_payroll_schedule_leave_map($month);
+        foreach($people as $id=>&$row) {
+            $row['points']=$kpi[(int)substr($id,11)]['final_score']??null;
+            foreach($days as $date=>$d) {
+                $sched=$leave['schedule'][$id][$date]??null; $actual=$cfg['presence'][$id][$date]??null;
+                $schedule[$id][$date]=$sched;
+                $status[$id][$date]=match(true) {
+                    $sched==='off'=>$actual==='hadir'?'hadir':'libur',
+                    $sched!=='work'=>'belum',
+                    isset($leave['effective_dates'][$id][$date])=>'cuti',
+                    in_array($actual,['hadir','absen'],true)=>$actual,
+                    default=>'belum'
+                };
+            }
+        }
+        unset($row);
+    }
+    return compact('month','unit','gross','branches','sources','people','issues','days','rules','catalog','status','schedule');
+}
+

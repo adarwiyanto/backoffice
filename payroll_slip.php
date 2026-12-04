@@ -7,7 +7,8 @@ $month=(string)($_GET['month']??date('Y-m'));if(!bo_payroll_valid_month($month))
 $assignmentId=(int)($_GET['assignment_id']??0);$boUserId=(int)($_GET['bo_user_id']??0);if($assignmentId<=0&&$boUserId<=0){http_response_code(400);exit('Pegawai tidak valid.');}
 $run=bo_payroll_run($month);$saved=(bool)$run;$locked=$saved&&in_array((string)($run['status']??''),['final','paid'],true);$item=null;
 // For all saved periods (including Draft) render the persisted item, never recompute.
-$items=$saved?bo_payroll_saved_calc($run)['items']:bo_payroll_compute($month)['items'];
+if(!$saved){http_response_code(404);exit('Snapshot slip lama belum tersedia.');}
+$items=bo_payroll_saved_calc($run)['items'];
 foreach($items as $it){if(($assignmentId>0&&(int)($it['assignment_id']??0)===$assignmentId)||($boUserId>0&&(int)($it['bo_user_id']??0)===$boUserId)){$item=$it;break;}}
 if(!$item){http_response_code(404);exit('Data payroll pegawai tidak ditemukan untuk periode ini.');}
 $name=(string)($item['employee_name']??$item['employee_name_snapshot']??'-');$role=(string)($item['role_key']??$item['role_key_snapshot']??'-');$unit=(string)($item['unit_name']??$item['unit_name_snapshot']??'-');

@@ -1,0 +1,174 @@
+<?php
+declare(strict_types=1);
+
+const PU_UNITS = ['belitung'=>'Adena Belitung','bangka'=>'Adena Bangka','dapur'=>'Dapur','bo'=>'Back Office'];
+const PU_FIELDS = ['base'=>'Gaji pokok','overtime'=>'Lembur','bonus'=>'Bonus / tambahan','health'=>'BPJS kesehatan','labor'=>'BPJS ketenagakerjaan','tax'=>'PPh21','penalty'=>'Punishment','loan'=>'Kasbon','late'=>'Terlambat / pulang cepat','other'=>'Potongan lain'];
+
+function pu_integer($value): int {
+    if (!is_numeric($value) || !is_finite((float)$value) || (float)$value < 0 || floor((float)$value)!=(float)$value || (float)$value>1000000000000) {
+        throw new DomainException('Nominal harus berupa rupiah bulat non-negatif dalam rentang yang didukung.');
+    }
+    return (int)$value;
+}
+function pu_rate($value): float {
+    if (!is_numeric($value) || $value<0 || $value>100 || round((float)$value,2)!=(float)$value) {
+        throw new DomainException('Persentase harus 0–100 dengan maksimal dua desimal.');
+    }
+    return (float)$value;
+}
+function pu_percent(int $amount,$rate): int {
+    return intdiv($amount*(int)round(pu_rate($rate)*100)+5000,10000);
+}
+/** Largest remainder with stable key ties. A zero denominator leaves the pool unallocated. */
+function pu_split(int $pool,array $weights): array {
+    ksort($weights,SORT_STRING);
+    foreach($weights as $weight) if(!is_numeric($weight) || !is_finite((float)$weight) || $weight<0) throw new DomainException('Bobot negatif atau tidak valid.');
+    $total=array_sum($weights);
+    $out=array_fill_keys(array_keys($weights),0);
+    if (!$pool || !$total) return $out;
+    $fractions=[];
+    foreach ($weights as $key=>$weight) {
+        $share=$pool*($weight/$total);
+        $out[$key]=(int)floor($share);
+        $fractions[$key]=$share-$out[$key];
+    }
+    arsort($fractions,SORT_NUMERIC);
+    $n=$pool-array_sum($out);
+    foreach(array_keys($fractions) as $key) {
+        if ($n--<=0) break;
+        $out[$key]++;
+    }
+    return $out;
+}
+function pu_alloc(int $pool,array $people,?array $setting,bool $defaultAll,array &$errors): array {
+    if ($setting===null) return pu_split($pool,array_fill_keys(array_keys($people),$defaultAll?1:0));
+    $weights=array_fill_keys(array_keys($people),0);
+    foreach($setting['rows'] as $key=>$amount) {
+        if (!isset($people[$key])) { $errors[]='Pembagian tersimpan memuat penerima yang tidak lagi berhak.'; continue; }
+        $weights[$key]=$setting['mode']==='equal'?1:pu_integer($amount);
+    }
+    if ($setting['mode']==='equal') return pu_split($pool,$weights);
+    if (array_sum($weights)>$pool) $errors[]='Alokasi manual melebihi anggaran terbaru. Sesuaikan pembagian.';
+    return $weights;
+}
+function pu_distribute_day(array $normal,array $weights,array $statuses): array {
+    $lost=$present=[];
+    foreach($weights as $id=>$weight) {
+        $lost[$id]=in_array($statuses[$id],['cuti','absen'],true)?$normal[$id]:0;
+        if ($statuses[$id]==='hadir') $present[$id]=$weight;
+    }
+    $extra=pu_split(array_sum($lost),$present);
+    $audit=[];
+    foreach ($normal as $id=>$value) {
+        $plus=$extra[$id]??0;
+        $audit[$id]=['awal'=>$value,'potongan'=>$lost[$id],'redistribusi'=>$plus,'akhir'=>$value-$lost[$id]+$plus];
+    }
+    return $audit;
+}
+function pu_belitung(array $input,int $pool,array $weights,array &$rows,array &$errors): array {
+    $days=$input['days']; $sales=array_column($days,'regular','date');
+    $daily=pu_split($pool,$sales);
+    $equal=array_fill_keys(array_keys($rows),1);
+    $special=array_fill_keys(array_keys($sales),0);
+    $products=[]; $dayLedger=[];
+    foreach ($input['rules'] as $key=>$rule) {
+        $weightsByDay=[];
+        foreach($days as $day) $weightsByDay[$day['date']]=$day['products'][$key]??0;
+        $revenue=array_sum($weightsByDay);
+        $amount=pu_percent($revenue,$rule['rate']);
+        $products[$key]=$rule+['sales'=>$revenue,'incentive'=>$amount];
+        foreach(pu_split($amount,$weightsByDay) as $date=>$value) $special[$date]+=$value;
+    }
+    // Spend the remaining monthly entitlements in date order. This prevents the
+    // same employee receiving a rounding rupiah on every small trading day.
+    $remainingRegular=pu_split($pool,$weights);
+    $remainingSpecial=pu_split(array_sum($special),$equal);
+    foreach($days as $day) {
+        $date=$day['date']; $statuses=[];
+        foreach($rows as $id=>$row) {
+            $statuses[$id]=$input['status'][$id][$date]??'belum';
+            if ($statuses[$id]==='belum') $errors[]=$row['name'].' · konfirmasi jadwal/kehadiran '.$date;
+        }
+        $initialRegular=pu_split($daily[$date],$remainingRegular);
+        $initialSpecial=pu_split($special[$date],$remainingSpecial);
+        foreach($weights as $id=>$weight) {
+            $remainingRegular[$id]-=$initialRegular[$id];
+            $remainingSpecial[$id]-=$initialSpecial[$id];
+        }
+        $reg=pu_distribute_day($initialRegular,$weights,$statuses);
+        $sp=pu_distribute_day($initialSpecial,$equal,$statuses);
+        $dayLedger[$date]=['regular_pool'=>$daily[$date],'special_pool'=>$special[$date],
+            'regular_left'=>$daily[$date]-array_sum(array_column($reg,'akhir')),
+            'special_left'=>$special[$date]-array_sum(array_column($sp,'akhir'))];
+        foreach($rows as $id=>&$row) {
+            $lost=in_array($statuses[$id],['absen','cuti'],true)?$day['regular']:0;
+            $row['lost_sales']+=$lost;
+            $row['regular']+=$reg[$id]['akhir'];
+            $row['special']+=$sp[$id]['akhir'];
+            $row['daily'][$date]=['status'=>$statuses[$id],'schedule'=>$input['schedule'][$id][$date]??null,'regular_sales'=>$day['regular'],'special_sales'=>array_sum($day['products']),'lost_sales'=>$lost,'regular'=>$reg[$id],'special'=>$sp[$id]];
+        }
+        unset($row);
+    }
+    return [$products,$dayLedger];
+}
+function pu_calculate(array $input,array $cfg): array {
+    $unit=$input['unit']; $rows=$input['people']; $errors=$input['issues']??[];
+    $weights=[]; $base=$overtime=0;
+    foreach($rows as $id=>&$row) {
+        foreach(PU_FIELDS as $field=>$label) $row[$field]=pu_integer($row[$field]??0);
+        $row['regular']=$row['special']=$row['lost_sales']=0; $row['daily']=[];
+        $base+=$row['base']; $overtime+=$row['overtime'];
+        $points=$row['points']??null;
+        if ($points!==null && (!is_numeric($points) || $points<0)) throw new DomainException('Nilai KPI tidak valid.');
+        $weights[$id]=(float)($points??0);
+    }
+    unset($row);
+    if (!$rows) $errors[]='Belum ada pegawai payroll yang berhak.';
+    $gross=$input['gross']; $basis=$gross;
+    if($unit==='belitung') $basis=array_sum(array_column($input['days'],'regular'));
+    if($unit==='dapur') $basis=$gross-$cfg['deduction'];
+    if($basis<0) throw new DomainException('Pengurangan omset melebihi omset bruto.');
+    if($unit==='bo') {
+        $budget=0;
+        foreach(['belitung','bangka'] as $region) {
+            $rate=$cfg[$region]??null;
+            if($rate===null) $errors[]='Lengkapi persentase BO '.$region.'.';
+            $net=$input['branches'][$region]-$cfg['ded_'.$region];
+            if($net<0) throw new DomainException('Pengurangan omset cabang melebihi basis.');
+            $budget+=pu_percent($net,$rate??0);
+        }
+        $admin=0;
+    } else {
+        $budget=pu_percent($basis,$cfg['rate']);
+        $admin=pu_percent($basis,$cfg['admin']);
+    }
+    $casual=$unit==='dapur'?$cfg['casual']:0;
+    $balance=$budget-$base-$overtime-$casual; $pool=max(0,$balance);
+    if(in_array($unit,['belitung','dapur'],true)) {
+        foreach($rows as $row) if(!isset($row['points'])) $errors[]='KPI belum tersedia untuk '.$row['name'].'.';
+        if($pool && !array_sum($weights)) $errors[]='Pool positif dengan total KPI nol.';
+    }
+    $products=$dayLedger=[];
+    if($unit==='belitung') [$products,$dayLedger]=pu_belitung($input,$pool,$weights,$rows,$errors);
+    elseif($unit==='dapur') $incentives=pu_split($pool,$weights);
+    else $incentives=pu_alloc($pool,$rows,$cfg['incentive_split']??null,true,$errors);
+    $adminParts=pu_alloc($admin,$rows,$cfg['admin_split']??null,false,$errors);
+    foreach($rows as $id=>&$row) {
+        if($unit!=='belitung') $row['regular']=$incentives[$id];
+        $row['effective_sales']=$basis-$row['lost_sales'];
+        $row['admin']=$adminParts[$id];
+        $row['incentive']=$row['regular']+$row['special'];
+        $row['thp']=$row['base']+$row['overtime']+$row['bonus']+$row['incentive']+$row['admin']
+            -$row['health']-$row['labor']-$row['tax']-$row['penalty']-$row['loan']-$row['late']-$row['other'];
+    }
+    unset($row);
+    $special=array_sum(array_column($products,'incentive'));
+    $totals=compact('gross','basis','budget','admin','base','overtime','casual','pool','special');
+    $totals['deficit']=max(0,-$balance);
+    foreach(['pool'=>'regular','special'=>'special','admin'=>'admin'] as $key=>$field) {
+        $totals['left_'.$key]=$totals[$key]-array_sum(array_column($rows,$field));
+    }
+    $totals['thp']=array_sum(array_column($rows,'thp'));
+    return ['input'=>$input,'config'=>$cfg,'rows'=>$rows,'totals'=>$totals,'daily_pools'=>$dayLedger,'products'=>$products,'errors'=>array_values(array_unique($errors))];
+}
+

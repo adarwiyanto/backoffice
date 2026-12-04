@@ -1,0 +1,98 @@
+<?php
+require_once __DIR__.'/../core/UnitPayrollStore.php';
+require_once __DIR__.'/../core/Company.php';
+if(!$canWrite){http_response_code(403);echo 'Akses penggajian memerlukan akun Owner atau Admin.';return;}
+$unit=(string)($_GET['unit']??'belitung');
+if(!isset(PU_UNITS[$unit]) || !bo_payroll_valid_month($month)){http_response_code(400);echo 'Unit atau bulan tidak valid.';return;}
+if(!bo_fin_table_exists('bo_pay_unit_state')){echo '<p>Impor migrasi db/20261204_payroll_unit.sql untuk mengaktifkan Penggajian.</p>';return;}
+function pu_url($month,$unit): string {return '?'.http_build_query(['p'=>'finance','view'=>'payroll','month'=>$month,'unit'=>$unit]);}
+function pu_rp($n): string {return $n===null?'—':'Rp '.number_format((float)$n,0,',','.');}
+function pu_notice(Throwable $e): string {return $e instanceof DomainException?$e->getMessage():'Permintaan gagal. Periksa migrasi, data sumber, dan koneksi lalu muat ulang.';}
+if($_SERVER['REQUEST_METHOD']==='POST'){
+    try {
+        bo_fin_check_token();
+        if(($_POST['action']??'')==='legacy_paid') {bo_payroll_mark_paid($month,$userId);$flash='Pembayaran payroll lama tercatat.';}
+        else $flash=pu_mutate($month,$unit,$_POST,$userId);
+    }
+    catch(Throwable $e){$flash=pu_notice($e);}
+    $_SESSION['pu_flash']=$flash;header('Location: '.pu_url($month,$unit),true,303);exit;
+}
+$flash=$_SESSION['pu_flash']??'';unset($_SESSION['pu_flash']);
+$csrf=bo_fin_token();
+try {
+    $state=pu_state($month,$unit); $current=(int)($state['revision']??0);
+    $version=isset($_GET['rev'])?(int)$_GET['rev']:$current;
+    if($version<0 || $version>$current || (!$version && $current)) throw new DomainException('Revisi tidak tersedia.');
+    $snap=pu_snapshot($month,$unit,$version);
+    $legacy=bo_payroll_run($month);
+    $legacyLocked=in_array($legacy['status']??'',['final','paid'],true);
+    $locked=$legacyLocked || !empty($state['locked']) || $version!==$current;
+    $cfg=$version!==$current?$snap['config']:($state?json_decode($state['config_json'],true,512,JSON_THROW_ON_ERROR):($legacyLocked?[]:pu_default_config($month,$unit)));
+    $rows=$snap['rows']??[]; $t=$snap['totals']??[]; $all=[];
+    if(!$locked) [$all]=pu_roster($month,$unit,$cfg,true);
+    $events=$state?bo_exec('SELECT revision,action_key,details,actor,created_at FROM bo_pay_unit_event WHERE payroll_month=? AND unit_key=? ORDER BY id DESC',[$month,$unit])->fetchAll():[];
+} catch(Throwable $e){echo '<p>'.e(pu_notice($e)).'</p>';return;}
+$unitName=PU_UNITS[$unit];$kpi=in_array($unit,['belitung','dapur'],true);$hasAdmin=$unit!=='bo';
+$months=[1=>'Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+$period=$months[(int)substr($month,5)].' '.substr($month,0,4);
+$status=(!empty($state['paid']) && $version===$current)?'Dibayar':($legacyLocked?'Final lama':($version!==$current?'Arsip':(!empty($state['locked'])?'Final & Lock':(!empty($state['dirty'])?'Perlu hitung ulang':(!empty($state['validated_revision'])?'Tervalidasi':'Draft')))));
+function pu_fields(string $action): void {
+    global $csrf,$state;
+    echo '<input type="hidden" name="csrf" value="'.e($csrf).'"><input type="hidden" name="action" value="'.e($action).'"><input type="hidden" name="generation" value="'.(int)($state['generation']??0).'">';
+}
+function pu_button(string $target,string $title,bool $disabled=false): void {echo '<button type="button" data-open="'.e($target).'"'.($disabled?' disabled':'').'>'.e($title).'</button>';}
+function pu_head(string $title): void {global $unitName,$period; echo '<header><div><h2>'.e($title).'</h2><small>'.e($unitName.' · '.$period).'</small></div><button type="button" data-close aria-label="Tutup">×</button></header>';}
+function pu_num(string $field,string $label,$value,string $step='1',bool $pct=false): void {
+    echo '<label>'.e($label).'<input type="number" min="0" '.($pct?'max="100" ':'').'step="'.e($step).'" name="'.e($field).'" value="'.e((string)$value).'" required></label>';
+}
+function pu_footer(bool $locked): void {echo '<footer><button type="button" data-close>Batal</button><button class="primary" '.($locked?'disabled':'').'>Simpan</button></footer>';}
+function pu_metrics(array $list): void {foreach($list as $label=>$value) echo '<div class="metric"><small>'.e($label).'</small><strong>'.e(pu_rp($value)).'</strong></div>';}
+?>
+<link rel="stylesheet" href="assets/css/unit-payroll.css">
+<section class="pu" id="pu" data-month="<?=e($month)?>" data-unit="<?=e($unit)?>">
+<div class="pu-top"><div><h1>Penggajian</h1><small>Perhitungan dan pengelolaan gaji pegawai</small></div>
+<form id="pu-period" method="get"><input type="hidden" name="p" value="finance"><input type="hidden" name="view" value="payroll"><input type="hidden" name="unit" value="<?=e($unit)?>"><input type="hidden" name="month" value="<?=e($month)?>">
+<label>Bulan<select id="pu-month"><?php foreach($months as $i=>$label):?><option value="<?=sprintf('%02d',$i)?>" <?=$i===(int)substr($month,5)?'selected':''?>><?=e($label)?></option><?php endforeach;?></select></label>
+<label>Tahun<select id="pu-year"><?php for($y=min(2020,(int)substr($month,0,4));$y<=max((int)date('Y')+5,(int)substr($month,0,4));$y++):?><option <?=$y===(int)substr($month,0,4)?'selected':''?>><?=$y?></option><?php endfor;?></select></label><button class="primary">Terapkan</button>
+</form></div>
+<div class="period">Periode aktif <b><?=e($period)?></b><span class="pill"><?=e($status)?></span><?php if($version):?>Revisi <?=$version?><?php endif;?></div>
+<nav class="tabs"><?php foreach(PU_UNITS as $key=>$label):?><a <?=$key===$unit?'aria-current="page"':''?> href="<?=e(pu_url($month,$key))?>"><?=e($label)?></a><?php endforeach;?></nav>
+<?php if($flash):?><div class="notice" role="status"><?=e($flash)?></div><?php endif;?>
+<?php if($legacy):?><details class="panel" <?=$legacyLocked?'open':''?>><summary>Arsip payroll lama · <?=e($legacy['status'])?></summary><div class="inside">
+<?php if($legacy['status']==='final'):?><form method="post"><?php pu_fields('legacy_paid');?><button data-confirm="Tandai payroll lama sudah dibayar?">Tandai dibayar</button></form><?php endif;?>
+<?php foreach(bo_payroll_versions($month) as $v):?><a href="payroll_version.php?month=<?=e($month)?>&amp;version=<?=(int)$v['version_no']?>">Arsip v<?=(int)$v['version_no']?></a> <?php endforeach;?>
+<?php foreach($legacy['items'] as $it):?><p><?=e($it['employee_name_snapshot'])?> · <?=e(pu_rp($it['take_home']))?> <a href="payroll_slip.php?<?=e(http_build_query(['month'=>$month,'assignment_id'=>$it['assignment_id'],'bo_user_id'=>$it['bo_user_id']]))?>">Slip lama</a></p><?php endforeach;?></div></details><?php endif;?>
+<?php if(!$legacyLocked):?>
+<div class="metrics"><?php
+$metrics=match($unit){
+ 'belitung'=>['Omset total'=>'gross','Omset reguler'=>'basis','Anggaran gaji'=>'budget','Insentif KPI'=>'pool','Insentif produk khusus'=>'special'],
+ 'bangka'=>['Omset total'=>'gross','Anggaran gaji'=>'budget','Sisa insentif'=>'pool','Anggaran admin'=>'admin'],
+ 'dapur'=>['Omset Dapur'=>'basis','Anggaran gaji'=>'budget','Tenaga harian'=>'casual','Insentif KPI'=>'pool','Anggaran admin'=>'admin'],
+ 'bo'=>['Anggaran BO'=>'budget','Sisa insentif'=>'pool']};
+if($unit==='bo')pu_metrics(['Omset Belitung'=>$snap['input']['branches']['belitung']??null,'Omset Bangka'=>$snap['input']['branches']['bangka']??null]);
+foreach($metrics as $label=>$key) pu_metrics([$label=>$t[$key]??null]);?></div>
+<?php if(!$snap):?><p class="notice">Periode ini belum dihitung. Periksa pengaturan lalu pilih Hitung Ulang.</p><?php endif;?>
+<?php if($snap && $snap['errors']):?><details class="panel warning"><summary><?=count($snap['errors'])?> hal perlu diperiksa sebelum finalisasi</summary><ul><?php foreach($snap['errors'] as $error):?><li><?=e($error)?></li><?php endforeach;?></ul></details><?php endif;?>
+<div class="panels">
+<details open class="panel responsive"><summary>Pengaturan Anggaran Gaji</summary><div class="inside">
+<?php pu_button('budget','Edit anggaran',$locked);?><dl>
+<?php if($unit==='bo'):foreach(['belitung','bangka'] as $region):?><dt>BO <?=ucfirst($region)?></dt><dd><?=e((string)($cfg[$region]??'Belum diatur'))?> %</dd><?php endforeach;else:?><dt>Persentase gaji</dt><dd><?=e((string)$cfg['rate'])?> %</dd><dt>Persentase admin</dt><dd><?=e((string)$cfg['admin'])?> %</dd><?php endif;?>
+<?php foreach(['base'=>'Total gaji pokok','overtime'=>'Total lembur','pool'=>'Sisa insentif','deficit'=>'Defisit anggaran','left_pool'=>'Insentif belum dialokasikan'] as $key=>$label):?><dt><?=e($label)?></dt><dd><?=pu_rp($t[$key]??null)?></dd><?php endforeach;?></dl></div></details>
+<?php if($unit==='belitung'):?><details open class="panel responsive"><summary>Insentif Produk Khusus</summary><div class="inside"><div class="actions">
+<?php pu_button('rules','Tambah / edit produk',$locked);?><form method="post"><?php pu_fields('catalog');?><button <?=$locked?'disabled':''?>>Muat master produk</button></form></div>
+<table><thead><tr><th>Produk / kategori</th><th>Omset</th><th>%</th><th>Insentif</th></tr></thead><tbody><?php foreach($cfg['rules'] as $key=>$r):?><tr><td><?=e($r['name'])?></td><td><?=pu_rp($snap['products'][$key]['sales']??null)?></td><td><?=e((string)$r['rate'])?></td><td><?=pu_rp($snap['products'][$key]['incentive']??null)?></td></tr><?php endforeach;?></tbody><tfoot><tr><th colspan="3">Total</th><td><?=pu_rp($t['special']??null)?></td></tr></tfoot></table></div></details><?php endif;?></div>
+<details class="panel" open><summary>Rincian Gaji Pegawai</summary><div class="inside"><div class="actions">
+<?php pu_button('components','Komponen Gaji',$locked);if($hasAdmin)pu_button('admin_split','Pembagian Admin',!$snap);if(!$kpi)pu_button('incentive_split','Pembagian Insentif',!$snap);
+if($kpi)pu_button('kpi','Lihat KPI',!$snap);if($unit==='belitung')pu_button('presence','Kehadiran harian',$locked);?></div>
+<div class="scroll"><table class="employees"><thead><tr><th class="wide">No</th><th>Nama pegawai</th><th class="wide">Jabatan</th>
+<?php $cols=['base'=>'Gaji pokok']; if($kpi)$cols['points']='KPI';$cols['regular']=$kpi?'Insentif KPI':'Insentif reguler';if($unit==='belitung')$cols+=['special'=>'Produk khusus','incentive'=>'Total insentif'];if($hasAdmin)$cols['admin']='Admin';$cols['thp']='THP';
+foreach($cols as $key=>$label):?><th class="<?=in_array($key,['admin','thp'],true)?'':'wide'?>"><?=e($label)?></th><?php endforeach;?></tr></thead>
+<tbody><?php $i=0;foreach($rows as $id=>$r):?><tr><td class="wide"><?=++$i?></td><td><button type="button" class="name" data-detail="<?=e($id)?>"><?=e($r['name'])?></button></td><td class="wide"><?=e($r['role'])?></td><?php foreach($cols as $key=>$label):?><td class="<?=in_array($key,['admin','thp'],true)?'':'wide'?>"><?=$key==='points'?e((string)($r[$key]??'—')):pu_rp($r[$key])?></td><?php endforeach;?></tr><?php endforeach;?></tbody><tfoot><tr><td class="wide"></td><th>Total</th><td class="wide"></td><?php foreach($cols as $key=>$label):?><td class="<?=in_array($key,['admin','thp'],true)?'':'wide'?>"><?=$rows?($key==='points'?array_sum(array_column($rows,$key)):pu_rp(array_sum(array_column($rows,$key)))):'—'?></td><?php endforeach;?></tr></tfoot></table></div></div></details>
+<div class="bar"><form method="post"><?php pu_fields('calculate');?><button <?=$locked?'disabled':''?>>Hitung Ulang</button></form><?php pu_button('validate','Validasi',$locked||!$snap||!empty($state['dirty']));?>
+<form method="post"><?php pu_fields('lock');?><button class="lock" <?=($locked || !$version || (int)$state['validated_revision']!==$version)?'disabled':''?> data-confirm="Kunci permanen revisi penggajian ini?">Final &amp; Lock</button></form><?php pu_button('slips','Cetak Slip Gaji',!$snap);if(!empty($state['locked']) && empty($state['paid']) && $version===$current):?><form method="post"><?php pu_fields('paid');?><button data-confirm="Catat pembayaran unit untuk periode ini?">Tandai dibayar</button></form><?php endif;?></div>
+<?php if($events):?><details class="panel"><summary>Riwayat revisi dan validasi</summary><div class="inside"><?php foreach($events as $ev):?><p><?=e($ev['created_at'].' · '.$ev['action_key'].' · pengguna #'.$ev['actor'])?> <?php if($ev['revision']):?><a href="<?=e(pu_url($month,$unit).'&rev='.$ev['revision'])?>">Revisi <?=(int)$ev['revision']?></a><?php endif;?>
+<?php if($ev['action_key']==='validate'): $check=json_decode($ev['details'],true);?><details><summary><?=!empty($check['ok'])?'Lulus':'Belum lulus'?></summary><p><?=e($check['note']??$check['reason']??'')?></p><?php foreach($check['people']??[] as $id=>$c):?><p><?=e(($rows[$id]['name']??$id).' · THP '.pu_rp($c['thp']).' · Excel '.pu_rp($c['excel']).' · Selisih '.pu_rp($c['difference']).' · '.($c['ok']?'Lulus':implode(' ',$c['checks'])))?></p><?php endforeach;?></details><?php endif;?></p><?php endforeach;?></div></details><?php endif;?>
+<?php require __DIR__.'/payroll_unit_dialogs.php';?>
+<?php endif;?></section>
+<script src="assets/js/unit-payroll.js" defer></script>
+
