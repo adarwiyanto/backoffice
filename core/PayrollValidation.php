@@ -254,15 +254,24 @@ function bo_pv_import_nov_inputs(int $userId): array {
    bo_exec('UPDATE bo_payroll_unit_period_settings SET '.$sets.',seeded_from_month=NULL,updated_at=NOW() WHERE payroll_month=? AND unit_type=? AND system_key=?',array_merge(array_values($unitValues),[$month,$type,$system]));
    $inputs['units'][$uk]=$unitValues;
   }
-  $sales=['Sepiak'=>585000.00,'Jajanan'=>182000.00,'Kemasan'=>0.00];
-  foreach($sales as $name=>$rev){
+  // Excel Nov 2026: pengurangan omset reguler K2:L4 BERBEDA dari dasar komisi I2/I4.
+  // Jangan pernah menyalin nilai excluded_revenue ke special_revenue secara otomatis.
+  $sales=[
+   'Sepiak'=>['excluded'=>425000.00,'special'=>585000.00,'pct'=>5.0,'mode'=>'special'],
+   'Jajanan'=>['excluded'=>246000.00,'special'=>182000.00,'pct'=>1.0,'mode'=>'special'],
+   'Kemasan'=>['excluded'=>850000.00,'special'=>0.00,'pct'=>0.0,'mode'=>'exclude'],
+  ];
+  foreach($sales as $name=>$data){
    $row=bo_exec('SELECT * FROM bo_payroll_product_period WHERE payroll_month=? AND unit_type=? AND system_key=? AND LOWER(TRIM(product_name))=LOWER(?) FOR UPDATE',[$month,'store','adena',$name])->fetch();
    if(!$row)throw new RuntimeException('Aturan produk '.$name.' tidak ditemukan; periksa Setup Insentif Produk.');
    $prior['products'][$name]=$row;
-   if($name==='Kemasan')bo_exec("UPDATE bo_payroll_product_period SET mode='exclude',incentive_percentage=0,special_revenue=0,is_active=1 WHERE id=?",[(int)$row['id']]);
-   else bo_exec("UPDATE bo_payroll_product_period SET mode='special',incentive_percentage=?,special_revenue=?,is_active=1 WHERE id=?",[$name==='Sepiak'?5:1,$rev,(int)$row['id']]);
-   $inputs['products'][$name]=['mode'=>$name==='Kemasan'?'exclude':'special','special_revenue'=>$rev,'pct'=>$name==='Sepiak'?5:($name==='Jajanan'?1:0)];
+   bo_exec('UPDATE bo_payroll_product_period SET mode=?,incentive_percentage=?,excluded_revenue=?,special_revenue=?,is_active=1,updated_by=?,updated_at=NOW() WHERE id=?',[$data['mode'],$data['pct'],$data['excluded'],$data['special'],$userId,(int)$row['id']]);
+   $inputs['products'][$name]=['mode'=>$data['mode'],'excluded_revenue'=>$data['excluded'],'special_revenue'=>$data['special'],'pct'=>$data['pct']];
   }
+  // Fail closed if the restored Excel values do not reconcile to both pools.
+  $specialPool=round(585000*.05+182000*.01,2);
+  $excludedTotal=425000+246000+850000;
+  if($specialPool!==31070.0||$excludedTotal!==1521000)throw new RuntimeException('Referensi nominal produk Excel November tidak konsisten.');
   bo_exec('INSERT INTO bo_payroll_excel_input_imports(payroll_month,source_label,before_snapshot_json,after_snapshot_json,imported_by,imported_at) VALUES(?,?,?,?,?,NOW())',[
    $month,(string)$ref['source_label'],json_encode($prior,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE),json_encode($inputs,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE),$userId]);
   bo_db()->commit();return ['employees'=>count($inputs['employees']),'units'=>count($inputs['units']),'products'=>count($inputs['products'])];

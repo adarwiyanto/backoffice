@@ -344,7 +344,7 @@ function bo_payroll_compute(string $month): array {
    $specialAllocated+=$items[$i]['special_incentive'];
    $items[$i]['special_incentive_details']=[];
    foreach($productRules as $rule)if((string)$rule['mode']==='special'&& (float)$rule['special_revenue']>0){
-    $items[$i]['special_incentive_details'][]=['product'=>$rule['product_name'],'percentage'=>(float)$rule['incentive_percentage'],'revenue'=>(float)$rule['special_revenue'],'pool'=>round((float)$rule['special_revenue']*(float)$rule['incentive_percentage']/100,2)];
+    $items[$i]['special_incentive_details'][]=['product'=>$rule['product_name'],'percentage'=>(float)$rule['incentive_percentage'],'revenue'=>(float)$rule['special_revenue'],'pool'=>round((float)$rule['special_revenue']*(float)$rule['incentive_percentage']/100,2),'eligible_employees'=>$equalCount];
    }
    $gross=(float)$items[$i]['incentive_gross'];$items[$i]['kpi_weight']=$incentivePool>0?$gross/$incentivePool:0.0;
    $late=min($gross,bo_payroll_money($items[$i]['late_early_deduction']??0));$items[$i]['late_early_deduction']=$late;
