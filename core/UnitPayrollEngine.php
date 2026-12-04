@@ -230,3 +230,22 @@ function pu_live_budget(string $unit, array $cfg, ?int $gross, array $branches, 
     $pool=$balance===null?null:max(0,$balance); $deficit=$balance===null?null:max(0,-$balance);
     return compact('gross','basis','budget','admin','base','overtime','casual','pool','special','deficit');
 }
+
+function pu_normalize_catalog(array $payload): array {
+    $list=$payload['rows']??$payload['products']??$payload['items']??$payload;
+    if(!is_array($list) || !$list || !array_is_list($list)) throw new DomainException('Master produk: format respons atau daftar produk tidak valid.');
+    $reported=$payload['total_rows']??$payload['total_count']??$payload['pagination']['total']??null;
+    if(($reported!==null && (int)$reported>count($list)) || ($reported===null && count($list)>=1000) || !empty($payload['pagination']['has_more']) || !empty($payload['has_more'])) throw new DomainException('Master produk terpotong; endpoint products perlu menyediakan katalog lengkap atau pagination yang terverifikasi.');
+    $out=[];
+    foreach($list as $r) {
+        if(!is_array($r)) throw new DomainException('Baris master produk tidak valid.');
+        $id=(int)($r['id']??$r['product_id']??0);
+        $name=$r['name']??$r['product_name']??null;
+        $category=$r['category']??$r['category_name']??null;
+        if(is_array($category)) $category=$category['name']??null;
+        if($id<=0 || isset($out[$id]) || !is_string($name) || trim($name)==='' || !is_string($category) || trim($category)==='') throw new DomainException('Master produk/kategori tidak lengkap: ID '.$id.'.');
+        $out[$id]=['id'=>$id,'name'=>trim($name),'category'=>trim($category)];
+    }
+    ksort($out,SORT_NUMERIC);
+    return $out;
+}

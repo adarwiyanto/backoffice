@@ -100,7 +100,9 @@
     });
   }
   function initAllocation(d) {
-    const cap = data.totals[d.id === 'admin_split' ? 'admin' : 'pool'] || 0;
+    const rawCap = (data.locked ? data.totals : data.budgetPreview)[d.id === 'admin_split' ? 'admin' : 'pool'];
+    const available = rawCap !== null && rawCap !== undefined;
+    const cap = available ? rawCap : 0;
     const saved = data.alloc[d.id];
     let mode = saved?.mode || 'equal';
     const form = d.querySelector('form');
@@ -134,12 +136,12 @@
       all.checked = rows.length > 0 && selected().length === rows.length;
       all.indeterminate = selected().length > 0 && !all.checked;
       const left = cap - sum;
-      d.querySelector('[data-cap]').textContent = money(cap);
+      d.querySelector('[data-cap]').textContent = available ? money(cap) : 'Belum tersedia';
       d.querySelector('[data-used]').textContent = d.querySelector('[data-total-amt]').textContent = money(sum);
       d.querySelector('[data-left]').textContent = money(left);
       d.querySelector('[data-total-pct]').textContent = (cap ? sum * 100 / cap : 0).toLocaleString('id-ID',{maximumFractionDigits:2}) + ' %';
       d.classList.toggle('over', left < 0 || !valid);
-      form.querySelector('footer .primary').disabled = data.locked || !valid || left < 0;
+      form.querySelector('footer .primary').disabled = data.locked || !available || !rows.length || !valid || left < 0;
       form.elements.allocation.value = JSON.stringify({mode,rows:values});
     }
     rows.forEach(r => {

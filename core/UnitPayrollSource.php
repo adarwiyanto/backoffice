@@ -22,8 +22,9 @@ function pu_connections(string $unit): array {
 }
 function pu_api(array $conn,string $endpoint,array $query): array {
     $reply=bo_api_request_connection($conn,'api/backoffice/'.$endpoint.'.php',$query);
-    if(empty($reply['ok']) || !is_array(bo_ops_payload($reply))) throw new DomainException('Data '.$endpoint.' dari '.$conn['system_name'].' tidak tersedia. Periksa pairing dan ulangi.');
-    return bo_ops_payload($reply);
+    if(empty($reply['ok']) || !is_array(bo_ops_payload($reply))) throw new DomainException('API '.$endpoint.' dari '.$conn['system_name'].' gagal (HTTP '.(int)($reply['status_code']??0).'). Periksa log sinkronisasi dan pairing.');
+    // Some POS endpoints return rows alongside summary at the top level.
+    return isset($reply['rows']) || isset($reply['products']) ? $reply : bo_ops_payload($reply);
 }
 function pu_rules(): array {
     $out=[];
@@ -126,22 +127,19 @@ function pu_roster(string $month,string $unit,array $cfg,bool $all=false): array
     return [$rows,array_values(array_unique($issues))];
 }
 function pu_catalog(array $conn): array {
-    $list=pu_api($conn,'products',[]);
-    if(!$list || count($list)>=1000) throw new DomainException('Master produk kosong atau mencapai batas API 1.000 produk.');
-    $out=[];
-    foreach($list as $r) {
-        $id=(int)($r['id']??0);
-        if(!$id || isset($out[$id]) || !isset($r['name'],$r['category'])) throw new DomainException('Master produk/kategori tidak lengkap.');
-        $out[$id]=['id'=>$id,'name'=>$r['name'],'category'=>trim($r['category'])];
-    }
-    return $out;
+    static $requestCache=[];
+    $key=hash('sha256',($conn['system_key']??'').'|'.($conn['base_url']??''));
+    if(isset($requestCache[$key])) return $requestCache[$key];
+    $payload=pu_api($conn,'products',[]);
+    $out=pu_normalize_catalog($payload);
+    return $requestCache[$key]=$out;
 }
 function pu_sales_days(array $conn,string $start,string $end,array $catalog,array &$rules,array &$days,array &$seen): void {
     $p=pu_api($conn,'sales_list',['start_date'=>$start,'end_date'=>$end,'limit'=>500]);
-    if(($p['start_date']??null)!==$start || ($p['end_date']??null)!==$end || !isset($p['summary']['transactions'],$p['summary']['net_sales']) || !is_array($p['rows']??null)) throw new DomainException('Respons tanggal atau ringkasan penjualan tidak lengkap.');
-    if(count($p['rows'])>=500 || count($p['rows'])<(int)$p['summary']['transactions']) {
+    if(($p['start_date']??null)!==$start || ($p['end_date']??null)!==$end || !isset($p['summary']['transactions'],$p['summary']['net_sales']) || !is_array($p['rows']??null)) throw new DomainException('API sales_list: tanggal/ringkasan transaksi tidak lengkap pada '.$start.' s.d. '.$end.'. Endpoint harus menyediakan start_date, end_date, summary.transactions, summary.net_sales dan rows.');
+    if(count($p['rows'])<(int)$p['summary']['transactions'] || count($p['rows'])>=500) {
         if($start===$end) throw new DomainException('Transaksi '.$start.' melebihi batas API.');
-        $mid=date('Y-m-d',intdiv(strtotime($start)+strtotime($end),2));
+        $mid=date('Y-m-d',strtotime($start.' +'.intdiv((int)((strtotime($end)-strtotime($start))/86400),2).' days'));
         pu_sales_days($conn,$start,$mid,$catalog,$rules,$days,$seen);
         pu_sales_days($conn,date('Y-m-d',strtotime($mid.' +1 day')),$end,$catalog,$rules,$days,$seen);
         return;
@@ -149,11 +147,17 @@ function pu_sales_days(array $conn,string $start,string $end,array $catalog,arra
     $sum=0;
     foreach($p['rows'] as $tx) {
         $date=substr($tx['date']??'',0,10); $key=$tx['transaction_no']??'';
-        if($date<$start || $date>$end || !isset($days[$date]) || $key==='' || isset($seen[$key]) || ($tx['status']??'')!=='active' || !is_array($tx['items']??null)) throw new DomainException('Transaksi ambigu atau ganda pada periode aktif.');
+        if($date<$start || $date>$end || !isset($days[$date]) || $key==='' || isset($seen[$key]) || ($tx['status']??'')!=='active') throw new DomainException('API sales_list: tanggal, nomor atau status transaksi tidak valid/ganda pada '.$date.'.');
+        if(!is_array($tx['items']??null)) throw new DomainException('API sales_list: rincian item transaksi '.$key.' tanggal '.$date.' tidak tersedia; pembobotan omzet khusus harian tidak dapat diverifikasi.');
         $seen[$key]=true; $total=0;
         foreach($tx['items'] as $line) {
             $pid=(int)($line['product_id']??0); $prod=$catalog[$pid]??null;
-            if(!$prod) throw new DomainException('Produk transaksi belum tersedia dalam master: ID '.$pid.'.');
+            if(!$prod) {
+                // Only use explicit historical category, never infer from the product name.
+                $historical=$line['category']??$line['category_name']??null;
+                if($pid<=0 || !is_string($historical) || trim($historical)==='') throw new DomainException('Produk historis ID '.$pid.' pada '.$date.' tidak memiliki kategori terverifikasi.');
+                $prod=['category'=>trim($historical),'name'=>(string)($line['product_name']??$line['name']??('ID '.$pid))];
+            }
             $amount=pu_integer($line['net']??null); $total+=$amount;
             $cat='c:'.strtolower($prod['category']); $pk='p:'.$pid;
             if(pu_pack($prod['category'])) {
@@ -214,7 +218,7 @@ function pu_collect(string $month,string $unit,array $cfg,?array $financial=null
         for($date=$month.'-01';$date<=$end;$date=date('Y-m-d',strtotime($date.' +1 day'))) $days[$date]=['date'=>$date,'regular'=>0,'products'=>[]];
         pu_sales_days($conn,$month.'-01',$end,$catalog,$rules,$days,$seen);
         $sum=0; foreach($days as $d) $sum+=$d['regular']+array_sum($d['products']);
-        if($sum!==$gross) throw new DomainException('Omset harian berbeda dengan financial_summary bulanan.');
+        if($sum!==$gross) throw new DomainException('Omset harian Rp '.number_format($sum,0,',','.').' berbeda dengan omset bulanan Rp '.number_format($gross,0,',','.').' (selisih Rp '.number_format($gross-$sum,0,',','.').').');
         foreach($rules as $key=>$rule) if(!array_key_exists($key,$cfg['special_sales']??[])) $issues[]='Konfirmasi nominal omset manual untuk '.$rule['name'].' (isi 0 jika tidak ada).';
         $days=pu_manual_sales_days($days,$rules,$cfg['special_sales']??[]);
         $kpi=bo_payroll_local_kpi_maps($month)['store']; $leave=bo_payroll_schedule_leave_map($month);

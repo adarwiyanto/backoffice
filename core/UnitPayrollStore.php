@@ -85,14 +85,17 @@ function pu_mutate(string $month,string $unit,array $post,int $uid): string {
                 $locked=1; $message='Revisi '.$rev.' dikunci.';
             }
         } elseif(in_array($action,['admin_split','incentive_split'],true)) {
-            if(!$snap || $dirty) throw new DomainException('Hitung Ulang diperlukan untuk memuat anggaran.');
             if(($action==='admin_split' && $unit==='bo') || ($action==='incentive_split' && !in_array($unit,['bangka','bo'],true))) throw new DomainException('Pembagian ini tidak berlaku untuk unit tersebut.');
-            $limit=$snap['totals'][$action==='admin_split'?'admin':'pool'];
+            [$eligible]=pu_roster($month,$unit,$cfg);
+            $financial=pu_financial_source($month,$unit);
+            $budget=pu_live_budget($unit,$cfg,$financial['gross'],$financial['branches'],$eligible);
+            $limit=$budget[$action==='admin_split'?'admin':'pool'];
+            if($limit===null || !$eligible) throw new DomainException('Anggaran aktual atau pegawai belum tersedia. Lengkapi sumber data terlebih dahulu.');
             $data=json_decode((string)($post['allocation']??''),true,512,JSON_THROW_ON_ERROR);
             if(!in_array($data['mode']??'',['equal','manual'],true) || !is_array($data['rows']??null)) throw new DomainException('Mode alokasi tidak valid.');
             $amounts=[]; $percentages=[]; $percent=0.0;
             foreach($data['rows'] as $r) {
-                $id=$r['id']??''; if(!isset($snap['rows'][$id]) || isset($amounts[$id])) throw new DomainException('Penerima tidak berhak atau duplikat.');
+                $id=$r['id']??''; if(!isset($eligible[$id]) || isset($amounts[$id])) throw new DomainException('Penerima tidak berhak atau duplikat.');
                 $amounts[$id]=pu_integer($r['amount']??null);
                 $pct=$r['percentage']??null;
                 if(!is_numeric($pct)||$pct<0||$pct>100) throw new DomainException('Persentase tidak valid.');
@@ -144,7 +147,8 @@ function pu_mutate(string $month,string $unit,array $post,int $uid): string {
                 if($unit!=='belitung') throw new DomainException('Master ini khusus Belitung.');
                 $conn=pu_connections($unit)[$unit]??null;
                 if(!$conn) throw new DomainException('Koneksi Belitung tidak tersedia.');
-                $cfg['catalog']=pu_catalog($conn); break;
+                pu_catalog($conn);
+                $db->commit(); return 'Master produk berhasil disinkronkan dari API toko.';
             case 'rule':
             case 'remove_rule':
                 if($unit!=='belitung') throw new DomainException('Aturan khusus hanya untuk Belitung.');
@@ -153,7 +157,9 @@ function pu_mutate(string $month,string $unit,array $post,int $uid): string {
                     if(!$rule || ($rule['kind']==='category' && pu_pack($rule['value']))) throw new DomainException('Kategori kemasan wajib dikecualikan.');
                     unset($cfg['rules'][$key],$cfg['special_sales'][$key]); break;
                 }
-                $catalog=$cfg['catalog']??$snap['input']['catalog']??($rule?[]:pu_catalog(pu_connections($unit)[$unit]));
+                $conn=pu_connections($unit)[$unit]??null;
+                if(!$conn) throw new DomainException('Koneksi Belitung tidak tersedia.');
+                $catalog=pu_catalog($conn);
                 foreach($catalog as $p) {
                     if($key==='p:'.$p['id']) {
                         if(pu_pack($p['category'])) throw new DomainException('Kemasan tidak menerima insentif.');
