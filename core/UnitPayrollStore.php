@@ -67,7 +67,7 @@ function pu_mutate(string $month,string $unit,array $post,int $uid): string {
             $valid=null; $dirty=0; $message='Hasil revisi '.$rev.' tersimpan.';
         } elseif($action==='validate' || $action==='lock') {
             if(!$snap || $dirty) throw new DomainException('Hitung Ulang diperlukan sebelum melanjutkan.');
-            // Check current source only on an explicit sign-off, never on GET.
+            // Recheck source at sign-off, regardless of the read-only GET preview.
             $live=pu_collect($month,$unit,$cfg);
             if(pu_json($live)!==pu_json($snap['input'])) {
                 $dirty=1; $valid=null; $event=['ok'=>false,'reason'=>'Input sumber berubah.'];
@@ -101,8 +101,7 @@ function pu_mutate(string $month,string $unit,array $post,int $uid): string {
             }
             if(array_sum($amounts)>$limit || $percent>100.000001) throw new DomainException('Pembagian melebihi anggaran.');
             $cfg[$action]=['mode'=>$data['mode'],'rows'=>$amounts,'percentages'=>$percentages];
-            pu_save_revision($month,$unit,++$rev,$uid,pu_calculate($snap['input'],$cfg));
-            $valid=null; $message='Pembagian dan THP tersimpan pada revisi '.$rev.'.';
+            $dirty=1; $valid=null; $event=['config'=>$cfg]; $message='Pembagian tersimpan. Hitung Ulang untuk memperbarui THP.';
         } else {
             switch($action) {
             case 'budget':
@@ -130,6 +129,14 @@ function pu_mutate(string $month,string $unit,array $post,int $uid): string {
                     }
                 }
                 break;
+            case 'special_sales':
+                if($unit!=='belitung') throw new DomainException('Omset khusus hanya untuk Belitung.');
+                $cfg['special_sales']=[];
+                foreach($cfg['rules'] as $key=>$r) {
+                    if($r['kind']==='category' && pu_pack($r['value'])) continue;
+                    $cfg['special_sales'][$key]=pu_integer($post['sales'][$key]??null);
+                }
+                break;
             case 'catalog':
                 if($unit!=='belitung') throw new DomainException('Master ini khusus Belitung.');
                 $conn=pu_connections($unit)[$unit]??null;
@@ -141,9 +148,9 @@ function pu_mutate(string $month,string $unit,array $post,int $uid): string {
                 $key=$post['rule']??''; $rule=$cfg['rules'][$key]??null;
                 if($action==='remove_rule') {
                     if(!$rule || ($rule['kind']==='category' && pu_pack($rule['value']))) throw new DomainException('Kategori kemasan wajib dikecualikan.');
-                    unset($cfg['rules'][$key]); break;
+                    unset($cfg['rules'][$key],$cfg['special_sales'][$key]); break;
                 }
-                $catalog=$cfg['catalog']??$snap['input']['catalog']??[];
+                $catalog=$cfg['catalog']??$snap['input']['catalog']??pu_catalog(pu_connections($unit)[$unit]);
                 foreach($catalog as $p) {
                     if($key==='p:'.$p['id']) {
                         if(pu_pack($p['category'])) throw new DomainException('Kemasan tidak menerima insentif.');

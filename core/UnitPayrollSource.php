@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/Payroll.php';
+require_once __DIR__.'/OperationalSummary.php';
 require_once __DIR__.'/UnitPayrollEngine.php';
 
 function pu_region(string $key,string $name): string {
@@ -21,8 +22,8 @@ function pu_connections(string $unit): array {
 }
 function pu_api(array $conn,string $endpoint,array $query): array {
     $reply=bo_api_request_connection($conn,'api/backoffice/'.$endpoint.'.php',$query);
-    if(empty($reply['ok']) || !isset($reply['data']) || !is_array($reply['data'])) throw new DomainException('Data '.$endpoint.' dari '.$conn['system_name'].' tidak tersedia. Periksa pairing dan ulangi.');
-    return $reply['data'];
+    if(empty($reply['ok']) || !is_array(bo_ops_payload($reply))) throw new DomainException('Data '.$endpoint.' dari '.$conn['system_name'].' tidak tersedia. Periksa pairing dan ulangi.');
+    return bo_ops_payload($reply);
 }
 function pu_rules(): array {
     $out=[];
@@ -37,7 +38,7 @@ function pu_pack(string $label): bool {
 function pu_default_config(string $month,string $unit): array {
     $cfg=['rate'=>['belitung'=>5,'bangka'=>8,'dapur'=>7,'bo'=>0][$unit],'admin'=>['belitung'=>.5,'bangka'=>0,'dapur'=>.3,'bo'=>0][$unit],
         'belitung'=>null,'bangka'=>null,'ded_belitung'=>0,'ded_bangka'=>0,'deduction'=>0,'casual'=>0,'components'=>[],'presence'=>[],
-        'rules'=>$unit==='belitung'?pu_rules():[],'admin_split'=>null,'incentive_split'=>null];
+        'special_sales'=>[], 'rules'=>$unit==='belitung'?pu_rules():[],'admin_split'=>null,'incentive_split'=>null];
     $prior=bo_exec('SELECT payroll_month,config_json FROM bo_pay_unit_state WHERE unit_key=? AND payroll_month<? ORDER BY payroll_month DESC LIMIT 1',[$unit,$month])->fetch();
     $conns=pu_connections($unit); $key=$unit==='bo'?'backoffice':($conns[$unit]['system_key']??'');
     $type=match($unit){'bo'=>'backoffice','dapur'=>'dapur',default=>'store'};
@@ -160,21 +161,32 @@ function pu_sales_days(array $conn,string $start,string $end,array $catalog,arra
     }
     if($sum!==pu_integer($p['summary']['net_sales'])) throw new DomainException('Omset item dan omset neto POS berbeda. Periksa retur dan rincian item '.$start.' s.d. '.$end.'.');
 }
-function pu_collect(string $month,string $unit,array $cfg): array {
-    [$people,$issues]=pu_roster($month,$unit,$cfg);
+function pu_financial_source(string $month,string $unit): array {
     $conns=pu_connections($unit); $branches=[]; $gross=0; $sources=[];
     foreach($unit==='bo'?['belitung','bangka']:[$unit] as $region) {
         if(!isset($conns[$region])) throw new DomainException('Koneksi aktif belum tersedia untuk '.$region.'.');
         $conn=$conns[$region]; $p=pu_api($conn,'financial_summary',['month'=>$month,'include_rows'=>0]);
-        if(($p['month']??null)!==$month) throw new DomainException('Periode omset tidak sesuai.');
+        if(isset($p['month']) && $p['month']!==$month) throw new DomainException('Periode omset tidak sesuai.');
         if($unit==='dapur') {
             $sources['distribution']=pu_integer($p['internal_distribution_value']??null);
-            $sources['external']=pu_integer($p['sales_revenue']??0);
+            $sources['external']=pu_integer($p['sales_revenue']??null);
             $branches[$region]=$sources['distribution']+$sources['external'];
         } else $branches[$region]=pu_integer($p['sales_revenue']??null);
         $gross+=$branches[$region]; $sources[$region]=$conn['system_key'];
     }
+    return compact('conns','branches','gross','sources');
+}
+function pu_collect(string $month,string $unit,array $cfg,?array $financial=null): array {
+    [$people,$issues]=pu_roster($month,$unit,$cfg);
+    $financial=$financial??pu_financial_source($month,$unit);
+    $conns=$financial['conns']; $branches=$financial['branches']; $gross=$financial['gross']; $sources=$financial['sources'];
+    $conn=$conns[$unit]??null;
     $days=$status=$schedule=$catalog=[]; $rules=$cfg['rules'];
+    $attendance=$unit==='bo'?[]:bo_payroll_attendance_map($month,$unit==='dapur'?'dapur':'store');
+    foreach($people as $id=>&$row) {
+        $row['attendance_days']=$attendance['rows'][(int)substr($id,11)]??null;
+        $row['attendance_target']=$attendance['target_workdays']??null;
+    } unset($row);
     if($unit==='dapur') {
         $k=pu_api($conn,'kpi_dapur',['month'=>$month]);
         if(($k['month']??null)!==$month || !is_array($k['employees']??null)) throw new DomainException('Respons KPI Dapur tidak sesuai periode.');
@@ -193,6 +205,8 @@ function pu_collect(string $month,string $unit,array $cfg): array {
         pu_sales_days($conn,$month.'-01',$end,$catalog,$rules,$days,$seen);
         $sum=0; foreach($days as $d) $sum+=$d['regular']+array_sum($d['products']);
         if($sum!==$gross) throw new DomainException('Omset harian berbeda dengan financial_summary bulanan.');
+        foreach($rules as $key=>$rule) if($key!=='c:kemasan' && !array_key_exists($key,$cfg['special_sales']??[])) $issues[]='Konfirmasi nominal omset manual untuk '.$rule['name'].' (isi 0 jika tidak ada).';
+        $days=pu_manual_sales_days($days,$rules,$cfg['special_sales']??[]);
         $kpi=bo_payroll_local_kpi_maps($month)['store']; $leave=bo_payroll_schedule_leave_map($month);
         foreach($people as $id=>&$row) {
             $row['points']=$kpi[(int)substr($id,11)]['final_score']??null;
@@ -210,6 +224,6 @@ function pu_collect(string $month,string $unit,array $cfg): array {
         }
         unset($row);
     }
-    return compact('month','unit','gross','branches','sources','people','issues','days','rules','catalog','status','schedule');
+    return compact('month','unit','gross','branches','sources','people','issues','days','rules','catalog','status','schedule','attendance');
 }
 

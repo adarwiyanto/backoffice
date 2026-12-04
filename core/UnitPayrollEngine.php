@@ -40,6 +40,33 @@ function pu_split(int $pool,array $weights): array {
     }
     return $out;
 }
+/** Keep actual daily gross and packaging intact; distribute monthly manual amounts
+ * using actual product-day weights first, then remaining non-packaging capacity. */
+function pu_manual_sales_days(array $days,array $rules,array $manual): array {
+    $capacity=$weights=[];
+    foreach($days as $date=>&$day) {
+        $capacity[$date]=$day['regular'];
+        foreach($day['products'] as $key=>$amount) {
+            if($key==='c:kemasan') continue;
+            $capacity[$date]+=$amount; $weights[$key][$date]=$amount;
+            unset($day['products'][$key]);
+        }
+    } unset($day);
+    $amounts=[];
+    foreach($rules as $key=>$rule) if($key!=='c:kemasan') $amounts[$key]=pu_integer($manual[$key]??0);
+    if(array_sum($amounts)>array_sum($capacity)) throw new DomainException('Omset khusus manual melebihi omset setelah dikurangi Kemasan.');
+    ksort($amounts,SORT_STRING);
+    foreach($amounts as $key=>$amount) {
+        $shares=pu_split($amount,$weights[$key]??[]); $used=0;
+        foreach($capacity as $date=>&$cap) {
+            $n=min($cap,$shares[$date]??0); $cap-=$n; $used+=$n; $days[$date]['products'][$key]=$n;
+        } unset($cap);
+        $extra=pu_split($amount-$used,$capacity);
+        foreach($extra as $date=>$n) { $capacity[$date]-=$n; $days[$date]['products'][$key]+=$n; }
+    }
+    foreach($capacity as $date=>$n) $days[$date]['regular']=$n;
+    return $days;
+}
 function pu_alloc(int $pool,array $people,?array $setting,bool $defaultAll,array &$errors): array {
     if ($setting===null) return pu_split($pool,array_fill_keys(array_keys($people),$defaultAll?1:0));
     $weights=array_fill_keys(array_keys($people),0);

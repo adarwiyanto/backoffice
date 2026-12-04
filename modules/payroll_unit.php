@@ -32,6 +32,31 @@ try {
     if(!$locked) [$all]=pu_roster($month,$unit,$cfg,true);
     $events=$state?bo_exec('SELECT revision,action_key,details,actor,created_at FROM bo_pay_unit_event WHERE payroll_month=? AND unit_key=? ORDER BY id DESC',[$month,$unit])->fetchAll():[];
 } catch(Throwable $e){echo '<p>'.e(pu_notice($e)).'</p>';return;}
+// Read-only live preview: never calculate or persist THP on GET.
+$live=null; $financial=null; $sourceErrors=[]; $sourceChanged=false; $livePeople=[]; $attendancePreview=[];
+if(!$locked) {
+    try { $financial=pu_financial_source($month,$unit); } catch(Throwable $e) { $sourceErrors[]=pu_notice($e); }
+    try {
+        if($unit!=='bo') $attendancePreview=bo_payroll_attendance_map($month,$unit==='dapur'?'dapur':'store');
+        $local=$unit==='belitung'?bo_payroll_local_kpi_maps($month)['store']:[];
+        $dapur=$unit==='dapur'?bo_payroll_dapur_kpi_map($month):[];
+        if(!empty($dapur['errors'])) $sourceErrors=array_merge($sourceErrors,$dapur['errors']);
+        foreach($all as $id=>$r) {
+            $r['points']=$unit==='belitung'?($local[(int)substr($id,11)]['final_score']??null):($dapur['rows'][$r['source_key']][$r['external_id']]['total_points']??null);
+            $r['attendance_days']=$attendancePreview['rows'][(int)substr($id,11)]??null;
+            $livePeople[$id]=$r;
+        }
+    } catch(Throwable $e) { $sourceErrors[]=pu_notice($e); }
+    if($financial!==null) try {
+        $live=pu_collect($month,$unit,$cfg,$financial);
+        $sourceChanged=$snap && pu_json($live)!==pu_json($snap['input']);
+    } catch(Throwable $e) { $sourceErrors[]=pu_notice($e); }
+}
+$sourceBlocked=!$locked && ($sourceChanged || $sourceErrors || !$live);
+$sourceInput=$locked?($snap['input']??[]):($live??[]);
+$sourceGross=$locked?($snap['input']['gross']??null):($financial['gross']??null);
+$sourceBranches=$locked?($snap['input']['branches']??[]):($financial['branches']??[]);
+$sourceBasis=$locked?($t['basis']??null):($unit==='belitung'?($live?array_sum(array_column($live['days'],'regular')):null):($unit==='dapur' && $sourceGross!==null?$sourceGross-$cfg['deduction']:$sourceGross));
 $unitName=PU_UNITS[$unit];$kpi=in_array($unit,['belitung','dapur'],true);$hasAdmin=$unit!=='bo';
 $months=[1=>'Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
 $period=$months[(int)substr($month,5)].' '.substr($month,0,4);
@@ -63,14 +88,16 @@ function pu_metrics(array $list): void {foreach($list as $label=>$value) echo '<
 <?php foreach(bo_payroll_versions($month) as $v):?><a href="payroll_version.php?month=<?=e($month)?>&amp;version=<?=(int)$v['version_no']?>">Arsip v<?=(int)$v['version_no']?></a> <?php endforeach;?>
 <?php foreach($legacy['items'] as $it):?><p><?=e($it['employee_name_snapshot'])?> · <?=e(pu_rp($it['take_home']))?> <a href="payroll_slip.php?<?=e(http_build_query(['month'=>$month,'assignment_id'=>$it['assignment_id'],'bo_user_id'=>$it['bo_user_id']]))?>">Slip lama</a></p><?php endforeach;?></div></details><?php endif;?>
 <?php if(!$legacyLocked):?>
+<?php if(!$locked):?><div class="notice">Data sumber aktual · <?=e(date('d/m/Y H:i'))?>. Hasil THP dan anggaran perhitungan tetap mengikuti revisi tersimpan.<?php if($sourceChanged):?> Data sumber berubah; Hitung Ulang dan validasi kembali.<?php endif;?></div>
+<?php foreach(array_unique($sourceErrors) as $error):?><div class="notice warning"><?=e($error)?> · Data tidak dianggap nol.</div><?php endforeach;?><?php endif;?>
 <div class="metrics"><?php
 $metrics=match($unit){
  'belitung'=>['Omset total'=>'gross','Omset reguler'=>'basis','Anggaran gaji'=>'budget','Insentif KPI'=>'pool','Insentif produk khusus'=>'special'],
  'bangka'=>['Omset total'=>'gross','Anggaran gaji'=>'budget','Sisa insentif'=>'pool','Anggaran admin'=>'admin'],
- 'dapur'=>['Omset Dapur'=>'basis','Anggaran gaji'=>'budget','Tenaga harian'=>'casual','Insentif KPI'=>'pool','Anggaran admin'=>'admin'],
+ 'dapur'=>['Omset Dapur'=>'gross','Basis omset Dapur'=>'basis','Anggaran gaji'=>'budget','Tenaga harian'=>'casual','Insentif KPI'=>'pool','Anggaran admin'=>'admin'],
  'bo'=>['Anggaran BO'=>'budget','Sisa insentif'=>'pool']};
-if($unit==='bo')pu_metrics(['Omset Belitung'=>$snap['input']['branches']['belitung']??null,'Omset Bangka'=>$snap['input']['branches']['bangka']??null]);
-foreach($metrics as $label=>$key) pu_metrics([$label=>$t[$key]??null]);?></div>
+if($unit==='bo')pu_metrics(['Omset Belitung'=>$sourceBranches['belitung']??null,'Omset Bangka'=>$sourceBranches['bangka']??null]);
+foreach($metrics as $label=>$key) pu_metrics([$label=>match($key){'gross'=>$sourceGross,'basis'=>$sourceBasis,default=>$t[$key]??null}]);?></div>
 <?php if(!$snap):?><p class="notice">Periode ini belum dihitung. Periksa pengaturan lalu pilih Hitung Ulang.</p><?php endif;?>
 <?php if($snap && $snap['errors']):?><details class="panel warning"><summary><?=count($snap['errors'])?> hal perlu diperiksa sebelum finalisasi</summary><ul><?php foreach($snap['errors'] as $error):?><li><?=e($error)?></li><?php endforeach;?></ul></details><?php endif;?>
 <div class="panels">
@@ -79,17 +106,17 @@ foreach($metrics as $label=>$key) pu_metrics([$label=>$t[$key]??null]);?></div>
 <?php if($unit==='bo'):foreach(['belitung','bangka'] as $region):?><dt>BO <?=ucfirst($region)?></dt><dd><?=e((string)($cfg[$region]??'Belum diatur'))?> %</dd><?php endforeach;else:?><dt>Persentase gaji</dt><dd><?=e((string)$cfg['rate'])?> %</dd><dt>Persentase admin</dt><dd><?=e((string)$cfg['admin'])?> %</dd><?php endif;?>
 <?php foreach(['base'=>'Total gaji pokok','overtime'=>'Total lembur','pool'=>'Sisa insentif','deficit'=>'Defisit anggaran','left_pool'=>'Insentif belum dialokasikan'] as $key=>$label):?><dt><?=e($label)?></dt><dd><?=pu_rp($t[$key]??null)?></dd><?php endforeach;?></dl></div></details>
 <?php if($unit==='belitung'):?><details open class="panel responsive"><summary>Insentif Produk Khusus</summary><div class="inside"><div class="actions">
-<?php pu_button('rules','Tambah / edit produk',$locked);?><form method="post"><?php pu_fields('catalog');?><button <?=$locked?'disabled':''?>>Muat master produk</button></form></div>
-<table><thead><tr><th>Produk / kategori</th><th>Omset</th><th>%</th><th>Insentif</th></tr></thead><tbody><?php foreach($cfg['rules'] as $key=>$r):?><tr><td><?=e($r['name'])?></td><td><?=pu_rp($snap['products'][$key]['sales']??null)?></td><td><?=e((string)$r['rate'])?></td><td><?=pu_rp($snap['products'][$key]['incentive']??null)?></td></tr><?php endforeach;?></tbody><tfoot><tr><th colspan="3">Total</th><td><?=pu_rp($t['special']??null)?></td></tr></tfoot></table></div></details><?php endif;?></div>
+<?php pu_button('rules','Tambah / edit produk',$locked); pu_button('special_sales','Input omset khusus',$locked);?><form method="post"><?php pu_fields('catalog');?><button <?=$locked?'disabled':''?>>Muat master produk</button></form></div>
+<table><thead><tr><th>Produk / kategori</th><th>Omset</th><th>%</th><th>Insentif (hasil hitung)</th></tr></thead><tbody><?php foreach($cfg['rules'] as $key=>$r):?><tr><td><?=e($r['name'])?></td><td><?=pu_rp($locked?($snap['products'][$key]['sales']??null):($key==='c:kemasan'?($live?array_sum(array_map(fn($d)=>$d['products'][$key]??0,$live['days'])):null):($cfg['special_sales'][$key]??null)))?> <?php if(!$locked):?><small><?=$key==='c:kemasan'?'Otomatis':'Manual'?></small><?php endif;?></td><td><?=e((string)$r['rate'])?></td><td><?=pu_rp($snap['products'][$key]['incentive']??null)?></td></tr><?php endforeach;?></tbody><tfoot><tr><th colspan="3">Total</th><td><?=pu_rp($t['special']??null)?></td></tr></tfoot></table></div></details><?php endif;?></div>
 <details class="panel" open><summary>Rincian Gaji Pegawai</summary><div class="inside"><div class="actions">
-<?php pu_button('components','Komponen Gaji',$locked);if($hasAdmin)pu_button('admin_split','Pembagian Admin',!$snap);if(!$kpi)pu_button('incentive_split','Pembagian Insentif',!$snap);
-if($kpi)pu_button('kpi','Lihat KPI',!$snap);if($unit==='belitung')pu_button('presence','Kehadiran harian',$locked);?></div>
+<?php pu_button('components','Komponen Gaji',$locked);if($hasAdmin)pu_button('admin_split','Pembagian Admin',$locked||!$snap||$sourceBlocked||!empty($state['dirty']));if(!$kpi)pu_button('incentive_split','Pembagian Insentif',$locked||!$snap||$sourceBlocked||!empty($state['dirty']));
+if($kpi)pu_button('kpi','Lihat KPI', $locked && !$snap);if($unit==='belitung')pu_button('presence','Kehadiran harian',$locked); if(!$locked && $unit!=='bo')pu_button('attendance_live','Absensi SDM');?></div>
 <div class="scroll"><table class="employees"><thead><tr><th class="wide">No</th><th>Nama pegawai</th><th class="wide">Jabatan</th>
 <?php $cols=['base'=>'Gaji pokok']; if($kpi)$cols['points']='KPI';$cols['regular']=$kpi?'Insentif KPI':'Insentif reguler';if($unit==='belitung')$cols+=['special'=>'Produk khusus','incentive'=>'Total insentif'];if($hasAdmin)$cols['admin']='Admin';$cols['thp']='THP';
 foreach($cols as $key=>$label):?><th class="<?=in_array($key,['admin','thp'],true)?'':'wide'?>"><?=e($label)?></th><?php endforeach;?></tr></thead>
 <tbody><?php $i=0;foreach($rows as $id=>$r):?><tr><td class="wide"><?=++$i?></td><td><button type="button" class="name" data-detail="<?=e($id)?>"><?=e($r['name'])?></button></td><td class="wide"><?=e($r['role'])?></td><?php foreach($cols as $key=>$label):?><td class="<?=in_array($key,['admin','thp'],true)?'':'wide'?>"><?=$key==='points'?e((string)($r[$key]??'—')):pu_rp($r[$key])?></td><?php endforeach;?></tr><?php endforeach;?></tbody><tfoot><tr><td class="wide"></td><th>Total</th><td class="wide"></td><?php foreach($cols as $key=>$label):?><td class="<?=in_array($key,['admin','thp'],true)?'':'wide'?>"><?=$rows?($key==='points'?array_sum(array_column($rows,$key)):pu_rp(array_sum(array_column($rows,$key)))):'—'?></td><?php endforeach;?></tr></tfoot></table></div></div></details>
-<div class="bar"><form method="post"><?php pu_fields('calculate');?><button <?=$locked?'disabled':''?>>Hitung Ulang</button></form><?php pu_button('validate','Validasi',$locked||!$snap||!empty($state['dirty']));?>
-<form method="post"><?php pu_fields('lock');?><button class="lock" <?=($locked || !$version || (int)$state['validated_revision']!==$version)?'disabled':''?> data-confirm="Kunci permanen revisi penggajian ini?">Final &amp; Lock</button></form><?php pu_button('slips','Cetak Slip Gaji',!$snap);if(!empty($state['locked']) && empty($state['paid']) && $version===$current):?><form method="post"><?php pu_fields('paid');?><button data-confirm="Catat pembayaran unit untuk periode ini?">Tandai dibayar</button></form><?php endif;?></div>
+<div class="bar"><form method="post"><?php pu_fields('calculate');?><button <?=$locked?'disabled':''?>>Hitung Ulang</button></form><?php pu_button('validate','Validasi',$locked||!$snap||$sourceBlocked||!empty($state['dirty']));?>
+<form method="post"><?php pu_fields('lock');?><button class="lock" <?=($locked || $sourceBlocked || !$version || (int)$state['validated_revision']!==$version)?'disabled':''?> data-confirm="Kunci permanen revisi penggajian ini?">Final &amp; Lock</button></form><?php pu_button('slips','Cetak Slip Gaji',!$snap);if(!empty($state['locked']) && empty($state['paid']) && $version===$current):?><form method="post"><?php pu_fields('paid');?><button data-confirm="Catat pembayaran unit untuk periode ini?">Tandai dibayar</button></form><?php endif;?></div>
 <?php if($events):?><details class="panel"><summary>Riwayat revisi dan validasi</summary><div class="inside"><?php foreach($events as $ev):?><p><?=e($ev['created_at'].' · '.$ev['action_key'].' · pengguna #'.$ev['actor'])?> <?php if($ev['revision']):?><a href="<?=e(pu_url($month,$unit).'&rev='.$ev['revision'])?>">Revisi <?=(int)$ev['revision']?></a><?php endif;?>
 <?php if($ev['action_key']==='validate'): $check=json_decode($ev['details'],true);?><details><summary><?=!empty($check['ok'])?'Lulus':'Belum lulus'?></summary><p><?=e($check['note']??$check['reason']??'')?></p><?php foreach($check['people']??[] as $id=>$c):?><p><?=e(($rows[$id]['name']??$id).' · THP '.pu_rp($c['thp']).' · Excel '.pu_rp($c['excel']).' · Selisih '.pu_rp($c['difference']).' · '.($c['ok']?'Lulus':implode(' ',$c['checks'])))?></p><?php endforeach;?></details><?php endif;?></p><?php endforeach;?></div></details><?php endif;?>
 <?php require __DIR__.'/payroll_unit_dialogs.php';?>
