@@ -10,6 +10,7 @@ function bo_payroll_schema_ready(): bool {
     && bo_table_exists('bo_payroll_employee_settings')
     && bo_table_exists('bo_payroll_runs')
     && bo_table_exists('bo_payroll_items')
+    && bo_table_exists('bo_payroll_versions')
     && bo_table_exists('bo_payroll_unit_period_settings')
     && bo_table_exists('bo_payroll_employee_period_settings')
     && bo_table_exists('bo_payroll_kpi_target_period_settings')
@@ -46,6 +47,10 @@ function bo_payroll_previous_period_month(string $table,string $month): ?string 
 }
 function bo_payroll_seed_period(string $month): void {
  if(!bo_payroll_schema_ready()||!bo_payroll_valid_month($month))return;
+ // Even automatic inheritance/seeding must not mutate the stored source inputs
+ // of a payroll month that has already been finalized.
+ $locked=bo_exec('SELECT status FROM bo_payroll_runs WHERE payroll_month=? LIMIT 1',[$month])->fetch();
+ if($locked&&in_array((string)$locked['status'],['final','paid'],true))return;
  bo_payroll_upsert_default_units();
  $cnt=(int)bo_exec('SELECT COUNT(*) FROM bo_payroll_unit_period_settings WHERE payroll_month=?',[$month])->fetchColumn();
  if($cnt===0){$prev=bo_payroll_previous_period_month('bo_payroll_unit_period_settings',$month);if($prev){bo_exec("INSERT INTO bo_payroll_unit_period_settings(payroll_month,unit_type,system_key,unit_name,pool_percentage,bo_belitung_percentage,bo_bangka_percentage,admin_percentage,incentive_method,non_salary_revenue_deduction,bo_belitung_non_salary_deduction,bo_bangka_non_salary_deduction,daily_worker_salary,is_active,seeded_from_month,created_at) SELECT ?,unit_type,system_key,unit_name,pool_percentage,bo_belitung_percentage,bo_bangka_percentage,admin_percentage,incentive_method,0,0,0,0,is_active,?,NOW() FROM bo_payroll_unit_period_settings WHERE payroll_month=?",[$month,$prev,$prev]);}else{bo_exec("INSERT INTO bo_payroll_unit_period_settings(payroll_month,unit_type,system_key,unit_name,pool_percentage,bo_belitung_percentage,bo_bangka_percentage,admin_percentage,incentive_method,non_salary_revenue_deduction,bo_belitung_non_salary_deduction,bo_bangka_non_salary_deduction,daily_worker_salary,is_active,seeded_from_month,created_at) SELECT ?,unit_type,system_key,unit_name,pool_percentage,bo_belitung_percentage,bo_bangka_percentage,admin_percentage,incentive_method,0,0,0,0,is_active,NULL,NOW() FROM bo_payroll_unit_settings",[$month]);}}
@@ -286,15 +291,184 @@ function bo_payroll_compute(string $month): array {
  return ['month'=>$month,'items'=>$items,'totals'=>$tot,'unit_summary'=>$unitSummary,'financial'=>$financial,'kpi_errors'=>$kpiErrors,'financial_errors'=>$financial['errors'],'payroll_errors'=>array_values(array_unique($payrollErrors))];
 }
 
+/**
+ * Payroll runs are immutable after Final & Lock.  A saved Draft is also a
+ * persisted snapshot, and GET requests must not recalculate it.
+ * All versions are recorded inside the same transaction as their mutations.
+ */
+function bo_payroll_assert_editable_month(string $month): void {
+ if(!bo_payroll_valid_month($month))throw new RuntimeException('Periode payroll tidak valid.');
+ $r=bo_exec('SELECT status FROM bo_payroll_runs WHERE payroll_month=? LIMIT 1 FOR UPDATE',[$month])->fetch();
+ if($r&&in_array((string)$r['status'],['final','paid'],true)){
+  throw new RuntimeException('Payroll '.$month.' sudah Final & Lock atau Paid. Komponen periode ini tidak dapat diedit.');
+ }
+}
+
+function bo_payroll_validate_final_calc(array $calc): void {
+ if(!empty($calc['financial_errors'])||!empty($calc['kpi_errors'])||!empty($calc['payroll_errors'])){
+  throw new RuntimeException('Finalisasi dibatalkan karena ada sumber omset/KPI/jadwal cuti yang belum valid. Periksa peringatan pada halaman payroll.');
+ }
+ if(empty($calc['items']))throw new RuntimeException('Belum ada pegawai eligible.');
+ foreach($calc['items'] as $it){
+  $method=(string)($it['incentive_method']??'kpi');
+  if($method==='kpi'&&((float)($it['kpi_score']??0)<=0||str_contains((string)($it['kpi_source']??''),'Belum Final'))){
+   throw new RuntimeException('Finalisasi dibatalkan karena KPI unit belum Final atau KPI Dapur belum tersedia.');
+  }
+ }
+}
+
+function bo_payroll_saved_item(array $row): array {
+ $extra=json_decode((string)($row['snapshot_json']??''),true);
+ $item=array_merge(is_array($extra)?$extra:[], $row);
+ $item['employee_name']=(string)($row['employee_name_snapshot']??'');
+ $item['role_key']=(string)($row['role_key_snapshot']??'');
+ $item['unit_name']=(string)($row['unit_name_snapshot']??'');
+ $item['incentive']=(float)($row['incentive_amount']??0);
+ return $item;
+}
+
+function bo_payroll_saved_calc(array $run): array {
+ $saved=json_decode((string)($run['snapshot_json']??''),true);
+ if(!is_array($saved))$saved=[];
+ $totals=['base_salary'=>(float)$run['total_base_salary'],
+  'incentive'=>(float)$run['total_incentive'],
+  'overtime'=>(float)$run['total_overtime'],
+  'admin_share'=>(float)($run['total_admin_share']??0),
+  'bpjs_kesehatan'=>(float)($run['total_bpjs_kesehatan']??0),
+  'bpjs_ketenagakerjaan'=>(float)($run['total_bpjs_ketenagakerjaan']??0),
+  'pph21'=>(float)($run['total_pph21']??0),
+  'punishment'=>(float)($run['total_punishment']??0),
+  'kasbon'=>(float)($run['total_kasbon']??0),
+  'take_home'=>(float)$run['total_take_home'],
+  'budget'=>0.0,'admin_budget'=>0.0];
+ foreach((array)($saved['unit_summary']??[]) as $u){
+  if(!is_array($u))continue;
+  $totals['budget']+=(float)($u['budget']??0);
+  $totals['admin_budget']+=(float)($u['admin_budget']??0);
+ }
+ return ['month'=>(string)$run['payroll_month'],
+  'items'=>array_map('bo_payroll_saved_item',(array)($run['items']??[])),
+  'totals'=>$totals,
+  'unit_summary'=>(array)($saved['unit_summary']??[]),
+  'financial'=>(array)($saved['financial']??[]),
+  'financial_errors'=>(array)($saved['financial_errors']??[]),
+  'kpi_errors'=>(array)($saved['kpi_errors']??[]),
+  'payroll_errors'=>(array)($saved['payroll_errors']??[])];
+}
+
+function bo_payroll_record_version(int $runId,string $eventKey,int $userId,?string $reason=null): void {
+ // Must be called under a transaction with the parent run locked.
+ if(!bo_table_exists('bo_payroll_versions'))throw new RuntimeException('Migrasi tabel histori payroll belum tersedia.');
+ $head=bo_exec('SELECT * FROM bo_payroll_runs WHERE id=?',[$runId])->fetch();
+ if(!$head)throw new RuntimeException('Payroll tidak ditemukan ketika menyimpan histori.');
+ $items=bo_exec('SELECT * FROM bo_payroll_items WHERE run_id=? ORDER BY id',[$runId])->fetchAll()?:[];
+ $headerJson=json_encode($head,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+ $itemsJson=json_encode($items,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+ $hash=hash('sha256',$headerJson."\n".$itemsJson);
+ $version=(int)bo_exec('SELECT COALESCE(MAX(version_no),0)+1 FROM bo_payroll_versions WHERE run_id=?',[$runId])->fetchColumn();
+ bo_exec('INSERT INTO bo_payroll_versions(run_id,payroll_month,version_no,event_key,status,header_json,items_json,snapshot_sha256,reason,recorded_by,recorded_at) VALUES(?,?,?,?,?,?,?,?,?,?,NOW())',
+  [$runId,$head['payroll_month'],$version,$eventKey,$head['status'],$headerJson,$itemsJson,$hash,$reason,$userId]);
+}
+
+function bo_payroll_versions(string $month): array {
+ if(!bo_table_exists('bo_payroll_versions'))return [];
+ return bo_exec('SELECT version_no,event_key,status,reason,recorded_by,recorded_at,snapshot_sha256 FROM bo_payroll_versions WHERE payroll_month=? ORDER BY version_no DESC',[$month])->fetchAll()?:[];
+}
+
+/** Null = no audit baseline yet (pre-patch), true/false = integrity result. */
+function bo_payroll_verify_locked_snapshot(int $runId): ?bool {
+ $latest=bo_exec('SELECT snapshot_sha256 FROM bo_payroll_versions WHERE run_id=? ORDER BY version_no DESC LIMIT 1',[$runId])->fetchColumn();
+ if($latest===false)return null;
+ $head=bo_exec('SELECT * FROM bo_payroll_runs WHERE id=?',[$runId])->fetch();
+ if(!$head)return false;
+ $items=bo_exec('SELECT * FROM bo_payroll_items WHERE run_id=? ORDER BY id',[$runId])->fetchAll()?:[];
+ $headerJson=json_encode($head,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+ $itemsJson=json_encode($items,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+ return hash_equals((string)$latest,hash('sha256',$headerJson."\n".$itemsJson));
+}
+
+/** Save a new Draft or deliberately RE-CALCULATE an existing Draft. */
 function bo_payroll_save_run(string $month,int $userId,bool $finalize=false): int {
- $calc=bo_payroll_compute($month);if($finalize&&(!empty($calc['financial_errors'])||!empty($calc['kpi_errors'])||!empty($calc['payroll_errors'])))throw new RuntimeException('Finalisasi dibatalkan karena ada sumber omset/KPI/jadwal cuti yang belum valid. Periksa peringatan pada halaman payroll.');if($finalize&&empty($calc['items']))throw new RuntimeException('Belum ada pegawai eligible.');if($finalize){foreach($calc['items'] as $it){$method=(string)($it['incentive_method']??'kpi');if($method==='kpi'&&((float)$it['kpi_score']<=0||str_contains((string)$it['kpi_source'],'Belum Final')))throw new RuntimeException('Finalisasi dibatalkan karena masih ada KPI unit yang belum Final atau KPI Dapur belum tersedia.');}}
- $existing=bo_exec('SELECT * FROM bo_payroll_runs WHERE payroll_month=? LIMIT 1',[$month])->fetch();if($existing&&in_array((string)$existing['status'],['final','paid'],true))throw new RuntimeException('Payroll bulan ini sudah dikunci.');bo_db()->beginTransaction();try{
-  $snap=json_encode(['financial'=>$calc['financial'],'unit_summary'=>$calc['unit_summary'],'kpi_errors'=>$calc['kpi_errors'],'financial_errors'=>$calc['financial_errors'],'payroll_errors'=>$calc['payroll_errors']],JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+ if(!bo_payroll_valid_month($month))throw new RuntimeException('Periode payroll tidak valid.');
+ if($finalize)return bo_payroll_finalize_saved_run($month,$userId);
+ bo_payroll_assert_editable_month($month);
+ $calc=bo_payroll_compute($month);
+ if(empty($calc['items']))throw new RuntimeException('Tidak ada pegawai untuk disimpan sebagai Draft.');
+ bo_db()->beginTransaction();
+ try{
+  $existing=bo_exec('SELECT * FROM bo_payroll_runs WHERE payroll_month=? LIMIT 1 FOR UPDATE',[$month])->fetch();
+  if($existing&&in_array((string)$existing['status'],['final','paid'],true))throw new RuntimeException('Payroll bulan ini sudah dikunci.');
+  $snap=json_encode(['financial'=>$calc['financial'],'unit_summary'=>$calc['unit_summary'],'kpi_errors'=>$calc['kpi_errors'],'financial_errors'=>$calc['financial_errors'],'payroll_errors'=>$calc['payroll_errors'],'snapshot_schema'=>2],JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
   $totalDeduction=$calc['totals']['bpjs_kesehatan']+$calc['totals']['bpjs_ketenagakerjaan']+$calc['totals']['pph21']+$calc['totals']['punishment']+$calc['totals']['kasbon'];
-  if($existing){$runId=(int)$existing['id'];bo_exec("UPDATE bo_payroll_runs SET status='draft',total_base_salary=?,total_incentive=?,total_allowance=0,total_overtime=?,total_admin_share=?,total_bpjs_kesehatan=?,total_bpjs_ketenagakerjaan=?,total_pph21=?,total_punishment=?,total_kasbon=?,total_deduction=?,total_adjustment=0,total_take_home=?,snapshot_json=?,updated_by=?,updated_at=NOW() WHERE id=?",[$calc['totals']['base_salary'],$calc['totals']['incentive'],$calc['totals']['overtime'],$calc['totals']['admin_share'],$calc['totals']['bpjs_kesehatan'],$calc['totals']['bpjs_ketenagakerjaan'],$calc['totals']['pph21'],$calc['totals']['punishment'],$calc['totals']['kasbon'],$totalDeduction,$calc['totals']['take_home'],$snap,$userId,$runId]);bo_exec('DELETE FROM bo_payroll_items WHERE run_id=?',[$runId]);}
-  else{bo_exec("INSERT INTO bo_payroll_runs(payroll_month,status,total_base_salary,total_incentive,total_allowance,total_overtime,total_admin_share,total_bpjs_kesehatan,total_bpjs_ketenagakerjaan,total_pph21,total_punishment,total_kasbon,total_deduction,total_adjustment,total_take_home,snapshot_json,created_by,updated_by,created_at) VALUES(?,'draft',?,?,0,?,?,?,?,?,?,?,?,0,?,?,?,?,NOW())",[$month,$calc['totals']['base_salary'],$calc['totals']['incentive'],$calc['totals']['overtime'],$calc['totals']['admin_share'],$calc['totals']['bpjs_kesehatan'],$calc['totals']['bpjs_ketenagakerjaan'],$calc['totals']['pph21'],$calc['totals']['punishment'],$calc['totals']['kasbon'],$totalDeduction,$calc['totals']['take_home'],$snap,$userId,$userId]);$runId=(int)bo_db()->lastInsertId();}
-  foreach($calc['items'] as $it){$ded=$it['bpjs_kesehatan']+$it['bpjs_ketenagakerjaan']+$it['pph21']+$it['punishment']+$it['kasbon'];bo_exec("INSERT INTO bo_payroll_items(run_id,source_type,assignment_id,bo_user_id,person_id,employee_name_snapshot,role_key_snapshot,unit_type,system_key,unit_name_snapshot,revenue_gross,revenue_non_salary_deduction,revenue_base,payroll_budget,admin_percentage,admin_budget,daily_worker_salary,incentive_method,pool_percentage,pool_amount,incentive_pool,kpi_raw,kpi_target,kpi_score,kpi_weight,kpi_source,incentive_gross,leave_deduction,leave_effective_days,leave_revenue,eligible_revenue,late_early_deduction,incentive_redistributed,incentive_amount,base_salary,allowance,overtime,admin_share,bpjs_kesehatan,bpjs_ketenagakerjaan,pph21,punishment,kasbon,deduction,adjustment,take_home,notes,snapshot_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,0,?,?,?,NOW())",[$runId,$it['source_type'],$it['assignment_id'],$it['bo_user_id'],$it['person_id'],$it['employee_name'],$it['role_key'],$it['unit_type'],$it['system_key'],$it['unit_name'],$it['revenue_gross'],$it['revenue_non_salary_deduction'],$it['revenue_base'],$it['payroll_budget'],$it['admin_percentage'],$it['admin_budget'],$it['daily_worker_salary'],$it['incentive_method'],$it['pool_percentage'],$it['pool_amount'],$it['incentive_pool'],$it['kpi_raw'],$it['kpi_target'],$it['kpi_score'],$it['kpi_weight'],$it['kpi_source'],$it['incentive_gross'],$it['leave_deduction'],$it['leave_effective_days'],$it['leave_revenue'],$it['eligible_revenue'],$it['late_early_deduction'],$it['incentive_redistributed'],$it['incentive'],$it['base_salary'],$it['overtime'],$it['admin_share'],$it['bpjs_kesehatan'],$it['bpjs_ketenagakerjaan'],$it['pph21'],$it['punishment'],$it['kasbon'],$ded,$it['take_home'],$it['notes'],json_encode($it,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)]);}
-  if($finalize)bo_exec("UPDATE bo_payroll_runs SET status='final',finalized_by=?,finalized_at=NOW(),updated_by=?,updated_at=NOW() WHERE id=?",[$userId,$userId,$runId]);bo_db()->commit();return $runId;
+  if($existing){
+   $runId=(int)$existing['id'];
+   // Preserve the original legacy Draft as well as subsequent versions.
+   bo_payroll_record_version($runId,'before_draft_recalc',$userId,'Arsip sebelum hitung ulang eksplisit');
+   bo_exec("UPDATE bo_payroll_runs SET status='draft',total_base_salary=?,total_incentive=?,total_allowance=0,total_overtime=?,total_admin_share=?,total_bpjs_kesehatan=?,total_bpjs_ketenagakerjaan=?,total_pph21=?,total_punishment=?,total_kasbon=?,total_deduction=?,total_adjustment=0,total_take_home=?,snapshot_json=?,updated_by=?,updated_at=NOW() WHERE id=? AND status='draft'",[$calc['totals']['base_salary'],$calc['totals']['incentive'],$calc['totals']['overtime'],$calc['totals']['admin_share'],$calc['totals']['bpjs_kesehatan'],$calc['totals']['bpjs_ketenagakerjaan'],$calc['totals']['pph21'],$calc['totals']['punishment'],$calc['totals']['kasbon'],$totalDeduction,$calc['totals']['take_home'],$snap,$userId,$runId]);
+   bo_exec('DELETE FROM bo_payroll_items WHERE run_id=?',[$runId]);
+  } else {
+   bo_exec("INSERT INTO bo_payroll_runs(payroll_month,status,total_base_salary,total_incentive,total_allowance,total_overtime,total_admin_share,total_bpjs_kesehatan,total_bpjs_ketenagakerjaan,total_pph21,total_punishment,total_kasbon,total_deduction,total_adjustment,total_take_home,snapshot_json,created_by,updated_by,created_at) VALUES(?,'draft',?,?,0,?,?,?,?,?,?,?,?,0,?,?,?,?,NOW())",[$month,$calc['totals']['base_salary'],$calc['totals']['incentive'],$calc['totals']['overtime'],$calc['totals']['admin_share'],$calc['totals']['bpjs_kesehatan'],$calc['totals']['bpjs_ketenagakerjaan'],$calc['totals']['pph21'],$calc['totals']['punishment'],$calc['totals']['kasbon'],$totalDeduction,$calc['totals']['take_home'],$snap,$userId,$userId]);
+   $runId=(int)bo_db()->lastInsertId();
+  }
+  foreach($calc['items'] as $it){
+   $ded=$it['bpjs_kesehatan']+$it['bpjs_ketenagakerjaan']+$it['pph21']+$it['punishment']+$it['kasbon'];
+   bo_exec("INSERT INTO bo_payroll_items(run_id,source_type,assignment_id,bo_user_id,person_id,employee_name_snapshot,role_key_snapshot,unit_type,system_key,unit_name_snapshot,revenue_gross,revenue_non_salary_deduction,revenue_base,payroll_budget,admin_percentage,admin_budget,daily_worker_salary,incentive_method,pool_percentage,pool_amount,incentive_pool,kpi_raw,kpi_target,kpi_score,kpi_weight,kpi_source,incentive_gross,leave_deduction,leave_effective_days,leave_revenue,eligible_revenue,late_early_deduction,incentive_redistributed,incentive_amount,base_salary,allowance,overtime,admin_share,bpjs_kesehatan,bpjs_ketenagakerjaan,pph21,punishment,kasbon,deduction,adjustment,take_home,notes,snapshot_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,0,?,?,?,NOW())",[$runId,$it['source_type'],$it['assignment_id'],$it['bo_user_id'],$it['person_id'],$it['employee_name'],$it['role_key'],$it['unit_type'],$it['system_key'],$it['unit_name'],$it['revenue_gross'],$it['revenue_non_salary_deduction'],$it['revenue_base'],$it['payroll_budget'],$it['admin_percentage'],$it['admin_budget'],$it['daily_worker_salary'],$it['incentive_method'],$it['pool_percentage'],$it['pool_amount'],$it['incentive_pool'],$it['kpi_raw'],$it['kpi_target'],$it['kpi_score'],$it['kpi_weight'],$it['kpi_source'],$it['incentive_gross'],$it['leave_deduction'],$it['leave_effective_days'],$it['leave_revenue'],$it['eligible_revenue'],$it['late_early_deduction'],$it['incentive_redistributed'],$it['incentive'],$it['base_salary'],$it['overtime'],$it['admin_share'],$it['bpjs_kesehatan'],$it['bpjs_ketenagakerjaan'],$it['pph21'],$it['punishment'],$it['kasbon'],$ded,$it['take_home'],$it['notes'],json_encode($it,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)]);
+  }
+  bo_payroll_record_version($runId,'draft_saved',$userId);
+  bo_db()->commit();
+  return $runId;
  }catch(Throwable $e){if(bo_db()->inTransaction())bo_db()->rollBack();throw $e;}
 }
-function bo_payroll_run(string $month): ?array {$r=bo_exec('SELECT * FROM bo_payroll_runs WHERE payroll_month=? LIMIT 1',[$month])->fetch();if(!$r)return null;$r['items']=bo_exec("SELECT * FROM bo_payroll_items WHERE run_id=? ORDER BY FIELD(unit_type,'store','dapur','backoffice'),unit_name_snapshot,employee_name_snapshot",[(int)$r['id']])->fetchAll()?:[];return $r;}
+
+/** Final & Lock NEVER calls bo_payroll_compute(). It locks precisely the saved Draft. */
+function bo_payroll_finalize_saved_run(string $month,int $userId): int {
+ if(!bo_payroll_valid_month($month))throw new RuntimeException('Periode payroll tidak valid.');
+ bo_db()->beginTransaction();
+ try{
+  $r=bo_exec('SELECT * FROM bo_payroll_runs WHERE payroll_month=? LIMIT 1 FOR UPDATE',[$month])->fetch();
+  if(!$r)throw new RuntimeException('Simpan Draft dan periksa nominalnya sebelum Final & Kunci.');
+  if((string)$r['status']!=='draft')throw new RuntimeException('Payroll sudah terkunci.');
+  $r['items']=bo_exec('SELECT * FROM bo_payroll_items WHERE run_id=? ORDER BY id',[(int)$r['id']])->fetchAll()?:[];
+  if(!$r['items'])throw new RuntimeException('Draft tidak memiliki rincian pegawai.');
+  $snapshot=json_decode((string)($r['snapshot_json']??''),true);
+  if(!is_array($snapshot)||!isset($snapshot['financial'],$snapshot['unit_summary'])){
+   throw new RuntimeException('Snapshot Draft tidak lengkap. Simpan Draft setelah verifikasi sebelum Final & Kunci.');
+  }
+  foreach($r['items'] as $savedItem){
+   if(!is_array(json_decode((string)($savedItem['snapshot_json']??''),true))){
+    throw new RuntimeException('Ada rincian snapshot pegawai yang tidak lengkap. Verifikasi dan simpan Draft terlebih dahulu.');
+   }
+  }
+  $calc=bo_payroll_saved_calc($r);
+  bo_payroll_validate_final_calc($calc);
+  $sum=round(array_sum(array_map(static fn($item)=>(float)($item['take_home']??0),$r['items'])),2);
+  if(abs($sum-(float)$r['total_take_home'])>0.02)throw new RuntimeException('Total THP Draft berbeda dari rincian pegawai. Verifikasi Draft sebelum dikunci.');
+  bo_payroll_record_version((int)$r['id'],'before_final_lock',$userId);
+  bo_exec("UPDATE bo_payroll_runs SET status='final',finalized_by=?,finalized_at=NOW(),updated_by=?,updated_at=NOW() WHERE id=? AND status='draft'",[$userId,$userId,(int)$r['id']]);
+  bo_payroll_record_version((int)$r['id'],'final_locked',$userId);
+  bo_db()->commit();return (int)$r['id'];
+ }catch(Throwable $e){if(bo_db()->inTransaction())bo_db()->rollBack();throw $e;}
+}
+
+function bo_payroll_mark_paid(string $month,int $userId): void {
+ bo_db()->beginTransaction();
+ try{
+  $r=bo_exec('SELECT * FROM bo_payroll_runs WHERE payroll_month=? LIMIT 1 FOR UPDATE',[$month])->fetch();
+  if(!$r||(string)$r['status']!=='final')throw new RuntimeException('Payroll harus berstatus Final sebelum ditandai Dibayar.');
+  if(bo_payroll_verify_locked_snapshot((int)$r['id'])===false){
+   throw new RuntimeException('Integritas data Final tidak cocok dengan histori. Pembayaran diblokir sampai diperiksa.');
+  }
+  bo_payroll_record_version((int)$r['id'],'before_paid',$userId);
+  bo_exec("UPDATE bo_payroll_runs SET status='paid',paid_by=?,paid_at=NOW(),updated_by=?,updated_at=NOW() WHERE id=? AND status='final'",[$userId,$userId,(int)$r['id']]);
+  bo_payroll_record_version((int)$r['id'],'paid',$userId);
+  bo_db()->commit();
+ }catch(Throwable $e){if(bo_db()->inTransaction())bo_db()->rollBack();throw $e;}
+}
+
+function bo_payroll_run(string $month): ?array {
+ if(!bo_payroll_valid_month($month))return null;
+ $r=bo_exec('SELECT * FROM bo_payroll_runs WHERE payroll_month=? LIMIT 1',[$month])->fetch();
+ if(!$r)return null;
+ $r['items']=bo_exec("SELECT * FROM bo_payroll_items WHERE run_id=? ORDER BY FIELD(unit_type,'store','dapur','backoffice'),unit_name_snapshot,employee_name_snapshot",[(int)$r['id']])->fetchAll()?:[];
+ return $r;
+}
