@@ -26,13 +26,6 @@ function pu_api(array $conn,string $endpoint,array $query): array {
     // Some POS endpoints return rows alongside summary at the top level.
     return isset($reply['rows']) || isset($reply['products']) ? $reply : bo_ops_payload($reply);
 }
-function pu_rules(): array {
-    $out=[];
-    foreach(['Sepiak'=>5,'Jajanan'=>1,'Kemasan'=>0] as $label=>$rate) {
-        $out['c:'.strtolower($label)]=['kind'=>'category','value'=>$label,'name'=>$label==='Kemasan'?'Kemasan / Plastik':$label,'rate'=>$rate];
-    }
-    return $out;
-}
 function pu_pack(string $label): bool {
     return (bool)preg_match('~^(kemasan|plastik)(\s*(?:[/&-]|\s)\s*(kemasan|plastik))?$~iu',trim($label));
 }
@@ -59,11 +52,11 @@ function pu_default_config(string $month,string $unit): array {
     }
     if($prior) {
         $p=json_decode($prior['config_json'],true,512,JSON_THROW_ON_ERROR);
-        if(!$old || $prior['payroll_month']>=$old['payroll_month']) foreach(['rate','admin','belitung','bangka'] as $f) $cfg[$f]=$p[$f];
-        $cfg['rules']=$p['rules']; $cfg['inherited_from']=$prior['payroll_month'];
+        if(!$old || $prior['payroll_month']>=$old['payroll_month']) foreach(['rate','admin','belitung','bangka'] as $f) if(array_key_exists($f,$p)) $cfg[$f]=$p[$f];
+        if(is_array($p['rules']??null)) $cfg['rules']=$p['rules']; $cfg['inherited_from']=$prior['payroll_month'];
         foreach(($p['components']??[]) as $id=>$values) if(!empty($p['edited'][$id]) || !empty($p['inherited_from'])) $cfg['components'][$id]=array_intersect_key($values,array_flip(['base','health','labor','eligible']));
     }
-    return $cfg;
+    return $unit==='belitung'?pu_normalize_belitung_config($cfg):$cfg;
 }
 function pu_roster(string $month,string $unit,array $cfg,bool $all=false): array {
     $rows=[]; $seen=[]; $issues=[];
@@ -129,10 +122,25 @@ function pu_roster(string $month,string $unit,array $cfg,bool $all=false): array
 function pu_catalog(array $conn): array {
     static $requestCache=[];
     $key=hash('sha256',($conn['system_key']??'').'|'.($conn['base_url']??''));
-    if(isset($requestCache[$key])) return $requestCache[$key];
-    $payload=pu_api($conn,'products',[]);
-    $out=pu_normalize_catalog($payload);
-    return $requestCache[$key]=$out;
+    if(isset($requestCache[$key])) {
+        if($requestCache[$key] instanceof DomainException) throw $requestCache[$key];
+        return $requestCache[$key];
+    }
+    $errors=[];
+    // Reuse the export endpoint already used by Back Office backup/pairing.
+    foreach([[bo_backup_dataset_endpoint('products'),['mode'=>'full']],['api/backoffice/products.php',[]]] as [$endpoint,$query]) {
+        try {
+            $reply=bo_api_request_connection($conn,$endpoint,$query);
+            if(empty($reply['ok'])) throw new DomainException('HTTP '.(int)($reply['status_code']??0).' / API gagal');
+            return $requestCache[$key]=pu_normalize_catalog($reply);
+        } catch(DomainException $e) { $errors[]=$endpoint.': '.$e->getMessage(); }
+        catch(Throwable $e) {
+            error_log('Payroll catalogue '.get_class($e).' '.$e->getFile().':'.$e->getLine());
+            $errors[]=$endpoint.': gagal memproses respons ('.get_class($e).')';
+        }
+    }
+    $requestCache[$key]=new DomainException('Master produk belum tersedia ('.implode('; ',$errors).'). Aturan tersimpan tetap dapat digunakan.');
+    throw $requestCache[$key];
 }
 function pu_sales_days(array $conn,string $start,string $end,array $catalog,array &$rules,array &$days,array &$seen): void {
     $p=pu_api($conn,'sales_list',['start_date'=>$start,'end_date'=>$end,'limit'=>500]);
@@ -146,7 +154,9 @@ function pu_sales_days(array $conn,string $start,string $end,array $catalog,arra
     }
     $sum=0;
     foreach($p['rows'] as $tx) {
-        $date=substr($tx['date']??'',0,10); $key=$tx['transaction_no']??'';
+        if(!is_array($tx)) throw new DomainException('Baris transaksi sales_list tidak valid.');
+        $date=substr((string)($tx['date']??''),0,10); $key=$tx['transaction_no']??'';
+        if($key==='' || !isset($tx['status'])) throw new DomainException('API sales_list: metadata rincian transaksi tidak lengkap pada '.$date.'.');
         if($date<$start || $date>$end || !isset($days[$date]) || $key==='' || isset($seen[$key]) || ($tx['status']??'')!=='active') throw new DomainException('API sales_list: tanggal, nomor atau status transaksi tidak valid/ganda pada '.$date.'.');
         if(!is_array($tx['items']??null)) throw new DomainException('API sales_list: rincian item transaksi '.$key.' tanggal '.$date.' tidak tersedia; pembobotan omzet khusus harian tidak dapat diverifikasi.');
         $seen[$key]=true; $total=0;
@@ -158,7 +168,8 @@ function pu_sales_days(array $conn,string $start,string $end,array $catalog,arra
                 if($pid<=0 || !is_string($historical) || trim($historical)==='') throw new DomainException('Produk historis ID '.$pid.' pada '.$date.' tidak memiliki kategori terverifikasi.');
                 $prod=['category'=>trim($historical),'name'=>(string)($line['product_name']??$line['name']??('ID '.$pid))];
             }
-            $amount=pu_integer($line['net']??null); $total+=$amount;
+            if(!isset($line['net'])) throw new DomainException('API sales_list: rincian item transaksi tanpa nominal neto pada '.$date.'.');
+            $amount=pu_integer($line['net']); $total+=$amount;
             $cat='c:'.strtolower($prod['category']); $pk='p:'.$pid;
             if(pu_pack($prod['category'])) {
                 $matched='c:kemasan';
@@ -217,7 +228,54 @@ function pu_belitung_presence(array $days,array $schedule,array $leave,array $ac
     if($complete && $attendance!==null && abs($attendance-$known-count($unknown))<.00001) foreach($unknown as $date) $status[$date]='hadir';
     return $status;
 }
+/** Independently reconcile the daily source and saved manual amounts.
+ * Optional loaders allow a deterministic API-contract regression test. */
+function pu_belitung_sales_source(string $month,array $conn,int $gross,array $cfg,?string $today=null,
+    ?callable $loadCatalog=null,?callable $loadItems=null,?callable $loadDaily=null): array {
+    $cfg=pu_normalize_belitung_config($cfg);
+    $rules=$cfg['rules']; $days=$catalog=$sources=[];
+    $loadCatalog=$loadCatalog??'pu_catalog';
+    $loadItems=$loadItems??'pu_sales_days';
+    $loadDaily=$loadDaily??'bo_payroll_fetch_sales_interval';
+    $end=pu_actual_period_end($month,$today); $seen=[];
+    if($end<$month.'-01') throw new DomainException('Periode Belitung belum dimulai.');
+    $missing=pu_missing_manual_sales($cfg);
+    if($missing) throw new DomainException('Isi dan simpan omset manual (0 jika tidak ada): '.implode(', ',$missing).'.');
+    for($date=$month.'-01';$date<=$end;$date=date('Y-m-d',strtotime($date.' +1 day'))) $days[$date]=['date'=>$date,'regular'=>0,'products'=>[]];
+    // Catalogue is optional for calculations using saved manual monthly amounts.
+    // It remains mandatory for adding new rules in the product editor.
+    try { $catalog=$loadCatalog($conn); } catch(DomainException $e) { $catalog=[]; }
+    $useFallback=!$catalog;
+    if(!$useFallback) try {
+        $loadItems($conn,$month.'-01',$end,$catalog,$rules,$days,$seen);
+        $sources['belitung_daily_method']='item';
+    } catch(DomainException $e) {
+        // Only missing detail/contract triggers fallback; never hide inconsistent totals.
+        $message=$e->getMessage();
+        if(!str_contains($message,'rincian item transaksi') && !str_contains($message,'tanggal/ringkasan transaksi tidak lengkap') && !str_contains($message,'tidak memiliki kategori terverifikasi') && !str_contains($message,'metadata rincian transaksi tidak lengkap')) throw $e;
+        $useFallback=true;
+    }
+    if($useFallback) {
+        $daily=[]; $verified=[]; $errors=[];
+        $loadDaily($conn,$month.'-01',$end,$daily,$verified,$errors);
+        if($errors) throw new DomainException(implode(' ',$errors));
+        $rules=$cfg['rules'];
+        foreach($days as $date=>&$d) {
+            if(empty($verified[$date])) throw new DomainException('Omset harian belum terverifikasi: '.$date);
+            $d=['date'=>$date,'regular'=>pu_integer($daily[$date]??null),'products'=>[]];
+        } unset($d);
+        $catalog=[]; // unrelated catalogue availability must not alter fallback snapshots
+        $sources['belitung_daily_method']='proportional_manual';
+    }
+    $sum=0; foreach($days as $d) $sum+=$d['regular']+array_sum($d['products']);
+    if($sum!==$gross) throw new DomainException('Omset harian Rp '.number_format($sum,0,',','.').' berbeda dengan omset bulanan Rp '.number_format($gross,0,',','.').' (selisih Rp '.number_format($gross-$sum,0,',','.').').');
+    $missing=pu_missing_manual_sales(array_replace($cfg,['rules'=>$rules]));
+    if($missing) throw new DomainException('Isi dan simpan omset manual (0 jika tidak ada): '.implode(', ',$missing).'.');
+    $days=pu_manual_sales_days($days,$rules,$cfg['special_sales']??[]);
+    return compact('days','rules','catalog','sources');
+}
 function pu_collect(string $month,string $unit,array $cfg,?array $financial=null): array {
+    if($unit==='belitung') $cfg=pu_normalize_belitung_config($cfg);
     [$people,$issues]=pu_roster($month,$unit,$cfg);
     $financial=$financial??pu_financial_source($month,$unit);
     $conns=$financial['conns']; $branches=$financial['branches']; $gross=$financial['gross']; $sources=$financial['sources'];
@@ -241,28 +299,10 @@ function pu_collect(string $month,string $unit,array $cfg,?array $financial=null
         unset($row);
     }
     if($unit==='belitung') {
-        $catalog=pu_catalog($conn); $end=date('Y-m-t',strtotime($month.'-01')); $seen=[];
-        for($date=$month.'-01';$date<=$end;$date=date('Y-m-d',strtotime($date.' +1 day'))) $days[$date]=['date'=>$date,'regular'=>0,'products'=>[]];
-        try {
-            pu_sales_days($conn,$month.'-01',$end,$catalog,$rules,$days,$seen);
-            $sources['belitung_daily_method']='item';
-        } catch(DomainException $e) {
-            // Manual monthly product inputs do not require item-level API support.
-            // Only fall back for missing response fields, never for inconsistent totals.
-            if(!str_contains($e->getMessage(),'rincian item transaksi') && !str_contains($e->getMessage(),'tanggal/ringkasan transaksi tidak lengkap')) throw $e;
-            $fallback=bo_payroll_daily_sales_weights($month,'store',$conn['system_key']);
-            if($fallback['errors']) throw new DomainException(implode(' ',$fallback['errors']));
-            $rules=$cfg['rules'];
-            foreach($days as $date=>&$d) {
-                if(empty($fallback['verified'][$date])) throw new DomainException('Omset harian belum terverifikasi: '.$date);
-                $d=['date'=>$date,'regular'=>pu_integer($fallback['days'][$date]??null),'products'=>[]];
-            } unset($d);
-            $sources['belitung_daily_method']='proportional_manual';
-        }
-        $sum=0; foreach($days as $d) $sum+=$d['regular']+array_sum($d['products']);
-        if($sum!==$gross) throw new DomainException('Omset harian Rp '.number_format($sum,0,',','.').' berbeda dengan omset bulanan Rp '.number_format($gross,0,',','.').' (selisih Rp '.number_format($gross-$sum,0,',','.').').');
-        foreach($rules as $key=>$rule) if(!array_key_exists($key,$cfg['special_sales']??[])) $issues[]='Konfirmasi nominal omset manual untuk '.$rule['name'].' (isi 0 jika tidak ada).';
-        $days=pu_manual_sales_days($days,$rules,$cfg['special_sales']??[]);
+        $sales=pu_belitung_sales_source($month,$conn,$gross,$cfg);
+        $days=$sales['days']; $rules=$sales['rules']; $catalog=$sales['catalog'];
+        $sources=array_merge($sources,$sales['sources']);
+        if($month>=date('Y-m')) $issues[]='Periode Belitung belum selesai; hasil hanya draft. Validasi setelah akhir bulan.';
         $kpi=pu_belitung_kpi($month); $leave=bo_payroll_schedule_leave_map($month);
         foreach($people as $id=>&$row) {
             $assessment=$kpi[(int)substr($id,11)]??null;

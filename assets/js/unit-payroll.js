@@ -13,10 +13,6 @@
   root.querySelectorAll('details.responsive').forEach(panel => {
     panel.open = !matchMedia('(max-width: 700px)').matches;
   });
-  const period = root.querySelector('#pu-period');
-  period.addEventListener('submit', () => {
-    period.elements.month.value = root.querySelector('#pu-year').value + '-' + root.querySelector('#pu-month').value;
-  });
   const payload = document.getElementById('pu-data');
   if (!payload) return;
   const data = JSON.parse(payload.textContent);

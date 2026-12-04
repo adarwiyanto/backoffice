@@ -58,6 +58,7 @@ function pu_mutate(string $month,string $unit,array $post,int $uid): string {
         }
         if($state['locked']) throw new DomainException('Payroll sudah Final & Lock.');
         $cfg=json_decode($state['config_json'],true,512,JSON_THROW_ON_ERROR);
+        if($unit==='belitung') $cfg=pu_normalize_belitung_config($cfg);
         $rev=(int)$state['revision']; $valid=$state['validated_revision']; $dirty=(int)$state['dirty']; $locked=0;
         $action=(string)($post['action']??''); $event=[]; $message='Tersimpan.';
         $snap=pu_snapshot($month,$unit,$rev);
@@ -68,6 +69,7 @@ function pu_mutate(string $month,string $unit,array $post,int $uid): string {
             $valid=null; $dirty=0; $message='Hasil revisi '.$rev.' tersimpan.';
             if($unit==='belitung' && $result['errors']) $message.=' Belum siap validasi: '.implode(' ',array_slice($result['errors'],0,3));
         } elseif($action==='validate' || $action==='lock') {
+            if($unit==='belitung' && $month>=date('Y-m')) throw new DomainException('Periode Belitung belum selesai. Finalisasi setelah akhir bulan.');
             if(!$snap || $dirty) throw new DomainException('Hitung Ulang diperlukan sebelum melanjutkan.');
             // Recheck source at sign-off, regardless of the read-only GET preview.
             $live=pu_collect($month,$unit,$cfg);
@@ -93,6 +95,11 @@ function pu_mutate(string $month,string $unit,array $post,int $uid): string {
             $budget=pu_live_budget($unit,$cfg,$financial['gross'],$financial['branches'],$eligible);
             $limit=$budget[$action==='admin_split'?'admin':'pool'];
             if($limit===null || !$eligible) throw new DomainException('Anggaran aktual atau pegawai belum tersedia. Lengkapi sumber data terlebih dahulu.');
+            if($unit==='belitung' && $action==='admin_split') {
+                $cfg[$action]=null;
+                $dirty=1; $valid=null; $event=['config'=>$cfg];
+                $message='Admin otomatis sama rata. Hitung Ulang untuk memperbarui THP.';
+            } else {
             $data=json_decode((string)($post['allocation']??''),true,512,JSON_THROW_ON_ERROR);
             if(!in_array($data['mode']??'',['equal','manual'],true) || !is_array($data['rows']??null)) throw new DomainException('Mode alokasi tidak valid.');
             $amounts=[]; $percentages=[]; $percent=0.0;
@@ -106,8 +113,8 @@ function pu_mutate(string $month,string $unit,array $post,int $uid): string {
             }
             if(array_sum($amounts)>$limit || $percent>100.000001) throw new DomainException('Pembagian melebihi anggaran.');
             $cfg[$action]=['mode'=>$data['mode'],'rows'=>$amounts,'percentages'=>$percentages];
-            if($unit==='belitung' && $action==='admin_split') $cfg[$action]=null; // always equal across eligible roster
             $dirty=1; $valid=null; $event=['config'=>$cfg]; $message='Pembagian tersimpan. Hitung Ulang untuk memperbarui THP.';
+            }
         } else {
             switch($action) {
             case 'budget':

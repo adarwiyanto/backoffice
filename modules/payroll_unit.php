@@ -3,11 +3,19 @@ require_once __DIR__.'/../core/UnitPayrollStore.php';
 require_once __DIR__.'/../core/Company.php';
 if(!$canWrite){http_response_code(403);echo 'Akses penggajian memerlukan akun Owner atau Admin.';return;}
 $unit=(string)($_GET['unit']??'belitung');
+$month=pu_selected_period($_GET,$month);
 if(!isset(PU_UNITS[$unit]) || !bo_payroll_valid_month($month)){http_response_code(400);echo 'Unit atau bulan tidak valid.';return;}
 if(!bo_fin_table_exists('bo_pay_unit_state')){echo '<p>Impor migrasi db/20261204_payroll_unit.sql untuk mengaktifkan Penggajian.</p>';return;}
 function pu_url($month,$unit): string {return '?'.http_build_query(['p'=>'finance','view'=>'payroll','month'=>$month,'unit'=>$unit]);}
 function pu_rp($n): string {return $n===null?'—':'Rp '.number_format((float)$n,0,',','.');}
 function pu_notice(Throwable $e): string {if($e instanceof DomainException)return $e->getMessage(); $ref=substr(hash('sha256',$e->getMessage().$e->getFile().$e->getLine()),0,10); error_log('Payroll '.$ref.' '.get_class($e).' '.$e->getMessage().' '.$e->getFile().':'.$e->getLine()); return 'Proses payroll gagal ('.get_class($e).', referensi '.$ref.'). Periksa PHP error log untuk rincian teknis.';}
+function pu_period_picker(string $month,string $unit): void {
+    $months=[1=>'Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+    ?><form id="pu-period" method="get"><input type="hidden" name="p" value="finance"><input type="hidden" name="view" value="payroll"><input type="hidden" name="unit" value="<?=e($unit)?>">
+<label>Bulan<select id="pu-month" name="payroll_month_part"><?php foreach($months as $i=>$label):?><option value="<?=sprintf('%02d',$i)?>" <?=$i===(int)substr($month,5)?'selected':''?>><?=e($label)?></option><?php endforeach;?></select></label>
+<label>Tahun<select id="pu-year" name="payroll_year"><?php for($y=min(2020,(int)substr($month,0,4));$y<=max((int)date('Y')+5,(int)substr($month,0,4));$y++):?><option <?=$y===(int)substr($month,0,4)?'selected':''?>><?=$y?></option><?php endfor;?></select></label><button class="primary">Terapkan</button>
+</form><?php
+}
 if($_SERVER['REQUEST_METHOD']==='POST'){
     try {
         bo_fin_check_token();
@@ -28,10 +36,24 @@ try {
     $legacyLocked=in_array($legacy['status']??'',['final','paid'],true);
     $locked=$legacyLocked || !empty($state['locked']) || $version!==$current;
     $cfg=$version!==$current?$snap['config']:($state?json_decode($state['config_json'],true,512,JSON_THROW_ON_ERROR):($legacyLocked?[]:pu_default_config($month,$unit)));
+    if($unit==='belitung' && !$legacyLocked) {
+        if(!$locked) $cfg=pu_normalize_belitung_config($cfg);
+        else {
+            // View the actual immutable revision, not repaired live defaults.
+            $cfg=$snap['config']??$cfg;
+            foreach(['rules','special_sales','presence','components'] as $field) if(!is_array($cfg[$field]??null)) $cfg[$field]=[];
+        }
+    }
     $rows=$snap['rows']??[]; $t=$snap['totals']??[]; $all=[];
-    if(!$locked) [$all,$rosterIssues]=pu_roster($month,$unit,$cfg,true);
+    if(!$locked) try { [$all,$rosterIssues]=pu_roster($month,$unit,$cfg,true); } catch(Throwable $e) { $rosterIssues=[pu_notice($e)]; }
     $events=$state?bo_exec('SELECT revision,action_key,details,actor,created_at FROM bo_pay_unit_event WHERE payroll_month=? AND unit_key=? ORDER BY id DESC',[$month,$unit])->fetchAll():[];
-} catch(Throwable $e){echo '<p>'.e(pu_notice($e)).'</p>';return;}
+} catch(Throwable $e){
+    echo '<link rel="stylesheet" href="assets/css/unit-payroll.css"><section class="pu"><div class="pu-top"><h1>Penggajian</h1>';
+    pu_period_picker($month,$unit);
+    echo '</div><nav class="tabs">';
+    foreach(PU_UNITS as $key=>$label) echo '<a href="'.e(pu_url($month,$key)).'">'.e($label).'</a>';
+    echo '</nav><div class="notice warning">'.e(pu_notice($e)).'</div></section>';return;
+}
 // Read-only live preview: never calculate or persist THP on GET.
 $live=null; $financial=null; $catalogPreview=[]; $catalogNotice=''; $catalogFresh=false; $sourceErrors=$rosterIssues??[]; $sourceChanged=false; $livePeople=[]; $attendancePreview=[]; $leavePreview=[];
 if(!$locked) {
@@ -45,7 +67,9 @@ if(!$locked) {
             $catalogNotice='Master produk otomatis dari API toko · '.count($catalogPreview).' produk.';
         } catch(Throwable $e) {
             $cached=isset($cacheKey)?($_SESSION['pu_catalog_cache'][$cacheKey]??null):null;
-            $catalogPreview=$cached['rows']??$cfg['catalog']??$snap['input']['catalog']??[];
+            $backupCatalog=$cached['rows']??$cfg['catalog']??$snap['input']['catalog']??[];
+            $catalogPreview=[];
+            if(is_array($backupCatalog) && $backupCatalog) try { $catalogPreview=pu_normalize_catalog(array_values($backupCatalog)); } catch(Throwable $ignored) {}
             $catalogNotice=pu_notice($e).($catalogPreview?' Katalog cadangan hanya untuk melihat, bukan menambah/mengubah item.':'');
         }
     }
@@ -58,6 +82,10 @@ if(!$locked) {
         if(!empty($dapur['errors'])) $sourceErrors=array_merge($sourceErrors,$dapur['errors']);
         foreach($all as $id=>$r) {
             $r['points']=$unit==='belitung'?($local[(int)substr($id,11)]['final_score']??null):($dapur['rows'][$r['source_key']][$r['external_id']]['total_points']??null);
+            if($unit==='belitung' && $r['eligible']) {
+                $assessment=$local[(int)substr($id,11)]??null;
+                if(!$assessment) $sourceErrors[]='KPI '.$r['name'].' belum tersedia atau bobot snapshot belum 100% pada periode '.$month.'. Periksa menu KPI Toko.';
+            }
             $r['attendance_days']=$attendancePreview['rows'][(int)substr($id,11)]??null;
             $livePeople[$id]=$r;
         }
@@ -105,10 +133,7 @@ function pu_metrics(array $list, string $key=""): void {foreach($list as $label=
 <link rel="stylesheet" href="assets/css/unit-payroll.css">
 <section class="pu" id="pu" data-month="<?=e($month)?>" data-unit="<?=e($unit)?>">
 <div class="pu-top"><div><h1>Penggajian</h1><small>Perhitungan dan pengelolaan gaji pegawai</small></div>
-<form id="pu-period" method="get"><input type="hidden" name="p" value="finance"><input type="hidden" name="view" value="payroll"><input type="hidden" name="unit" value="<?=e($unit)?>"><input type="hidden" name="month" value="<?=e($month)?>">
-<label>Bulan<select id="pu-month"><?php foreach($months as $i=>$label):?><option value="<?=sprintf('%02d',$i)?>" <?=$i===(int)substr($month,5)?'selected':''?>><?=e($label)?></option><?php endforeach;?></select></label>
-<label>Tahun<select id="pu-year"><?php for($y=min(2020,(int)substr($month,0,4));$y<=max((int)date('Y')+5,(int)substr($month,0,4));$y++):?><option <?=$y===(int)substr($month,0,4)?'selected':''?>><?=$y?></option><?php endfor;?></select></label><button class="primary">Terapkan</button>
-</form></div>
+<?php pu_period_picker($month,$unit);?></div>
 <div class="period">Periode aktif <b><?=e($period)?></b><span class="pill"><?=e($status)?></span><?php if($version):?>Revisi <?=$version?><?php endif;?></div>
 <nav class="tabs"><?php foreach(PU_UNITS as $key=>$label):?><a <?=$key===$unit?'aria-current="page"':''?> href="<?=e(pu_url($month,$key))?>"><?=e($label)?></a><?php endforeach;?></nav>
 <?php if($flash):?><div class="notice" role="status"><?=e($flash)?></div><?php endif;?>
@@ -118,7 +143,8 @@ function pu_metrics(array $list, string $key=""): void {foreach($list as $label=
 <?php foreach($legacy['items'] as $it):?><p><?=e($it['employee_name_snapshot'])?> · <?=e(pu_rp($it['take_home']))?> <a href="payroll_slip.php?<?=e(http_build_query(['month'=>$month,'assignment_id'=>$it['assignment_id'],'bo_user_id'=>$it['bo_user_id']]))?>">Slip lama</a></p><?php endforeach;?></div></details><?php endif;?>
 <?php if(!$legacyLocked):?>
 <?php if(!$locked):?><div class="notice">Data sumber aktual · <?=e(date('d/m/Y H:i'))?>. Anggaran aktual; THP tetap mengikuti revisi tersimpan.<?php if($sourceChanged):?> Data sumber berubah; Hitung Ulang dan validasi kembali.<?php endif;?></div>
-<?php if(($live['sources']['belitung_daily_method']??null)==='proportional_manual'):?><div class="notice">API hanya menyediakan omzet harian. Omzet produk khusus manual dialokasikan proporsional terhadap omzet harian terverifikasi.</div><?php endif;?>
+<?php if($unit==='belitung' && !$catalogFresh && $catalogNotice):?><div class="notice"> <?=e($catalogNotice)?> Kegagalan katalog tidak menghalangi perhitungan berdasarkan aturan dan omzet manual tersimpan.</div><?php endif;?>
+<?php if(($live['sources']['belitung_daily_method']??null)==='proportional_manual'):?><div class="notice">Rincian produk harian tidak tersedia atau katalog belum dapat dibaca. Omzet produk khusus manual dialokasikan proporsional terhadap omzet harian terverifikasi.</div><?php endif;?>
 <?php foreach(array_unique($sourceErrors) as $error):?><div class="notice warning"><?=e($error)?> · Data tidak dianggap nol.</div><?php endforeach;?><?php endif;?>
 <div class="metrics"><?php
 $metrics=match($unit){
@@ -154,5 +180,5 @@ foreach($cols as $key=>$label):?><th class="<?=in_array($key,['admin','thp'],tru
 <?php if($ev['action_key']==='validate'): $check=json_decode($ev['details'],true);?><details><summary><?=!empty($check['ok'])?'Lulus':'Belum lulus'?></summary><p><?=e($check['note']??$check['reason']??'')?></p><?php foreach($check['people']??[] as $id=>$c):?><p><?=e(($rows[$id]['name']??$id).' · THP '.pu_rp($c['thp']).' · Excel '.pu_rp($c['excel']).' · Selisih '.pu_rp($c['difference']).' · '.($c['ok']?'Lulus':implode(' ',$c['checks'])))?></p><?php endforeach;?></details><?php endif;?></p><?php endforeach;?></div></details><?php endif;?>
 <?php require __DIR__.'/payroll_unit_dialogs.php';?>
 <?php endif;?></section>
-<script src="assets/js/unit-payroll.js" defer></script>
+<script src="assets/js/unit-payroll.js?v=20261204-stability" defer></script>
 
