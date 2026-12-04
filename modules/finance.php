@@ -150,6 +150,22 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
       if(isset($_POST['future_default']))bo_exec('UPDATE bo_payroll_product_rules SET mode=?,incentive_percentage=?,is_active=?,updated_by=?,updated_at=NOW() WHERE id=?',[$mode,$pct,$active,$userId,(int)$row['rule_id']]);
       bo_db()->commit();bo_fin_redirect('payroll',$month,'Produk '.$row['product_name'].' disimpan untuk periode '.$month.'.');
     }
+    if($action==='import_payroll_nov_excel_inputs'){
+      if(strtolower((string)($user['role_key']??''))!=='owner')throw new RuntimeException('Hanya Owner yang boleh memulihkan input acuan Excel.');
+      if($view!=='payroll'||$month!=='2026-11')throw new RuntimeException('Pemulihan input acuan hanya berlaku untuk payroll November 2026.');
+      $changed=bo_pv_import_nov_inputs($userId);
+      bo_fin_redirect('payroll',$month,'Input acuan Excel November dipulihkan dan diarsipkan: '.$changed['employees'].' pegawai, '.$changed['units'].' unit, '.$changed['products'].' produk. Draft lama belum berubah. Klik Hitung Ulang & Simpan Draft, lalu Validasi Akhir.');
+    }
+    if($action==='validate_payroll_target'){
+      $type=bo_fin_post('target_type');$key=bo_fin_post('target_key');$source=bo_fin_post('source_label');
+      $ref=(array)($_POST['reference']??[]);
+      $result=bo_pv_validate_target($month,$userId,$type,$key,$source,$ref);
+      bo_fin_redirect('payroll',$month,$result['matched']?'Acuan sudah sesuai snapshot dan tercatat di DB.':'Ada perbedaan terhadap Excel: lihat rincian validasi. Perbaiki input, hitung ulang Draft, lalu validasi lagi.',$result['matched']?'ok':'err');
+    }
+    if($action==='signoff_payroll_validation'){
+      bo_pv_signoff($month,$userId);
+      bo_fin_redirect('payroll',$month,'Seluruh validasi cocok. Bukti validasi dan pengesahan tercatat permanen di DB.');
+    }
     if($action==='recalculate_payroll'){
       bo_payroll_save_run($month,$userId,false);bo_fin_redirect('payroll',$month,'Draft tersimpan di database (snapshot). Riwayat sebelumnya tetap tercatat.');
     }
@@ -280,15 +296,15 @@ $csrf=bo_fin_token();
 
 <?php elseif($view==='payroll'): ?>
 <?php
-$payrollPrimaryUnresolved=bo_employee_choice_ready()?bo_employee_unresolved_conflicts():[];
+$payrollPrimaryUnresolved=bo_employee_choice_ready()?bo_employee_unresolved_conflicts($month):[];
 $payrollReady=bo_payroll_schema_ready();$payrollUnits=$payrollReady?bo_payroll_unit_settings($month):[];$payrollEmpSettings=$payrollReady?bo_payroll_employee_settings($month):[];
 $payrollProductRows=$payrollReady?bo_payroll_product_period_rows($month):[];
-$payrollAssignments=$payrollReady?bo_payroll_assignment_rows():[];$payrollAdmins=$payrollReady?bo_payroll_admin_rows():[];$payrollRun=$payrollReady?bo_payroll_run($month):null;
+$payrollAssignments=$payrollReady?bo_payroll_assignment_rows($month):[];$payrollAdmins=$payrollReady?bo_payroll_admin_rows($month):[];$payrollRun=$payrollReady?bo_payroll_run($month):null;
 $payrollLocked=$payrollRun&&in_array((string)$payrollRun['status'],['final','paid'],true);
 $payrollDraftSaved=$payrollRun&&((string)$payrollRun['status']==='draft');
 $payrollSnapshotSaved=(bool)$payrollRun;
 $payrollCalc=null;$payrollItems=[];$lockedBudget=0.0;$lockedAdminBudget=0.0;
-$payrollVersions=[];$payrollIntegrity=null;
+$payrollVersions=[];$payrollIntegrity=null;$payrollValidation=null;
 if($payrollReady){
  if($payrollRun){
   // ALL saved periods, including Draft, load strictly from persisted DB snapshots.
@@ -298,6 +314,7 @@ if($payrollReady){
   $lockedAdminBudget=(float)($payrollCalc['totals']['admin_budget']??0);
   $payrollVersions=bo_payroll_versions($month);
   if($payrollLocked)$payrollIntegrity=bo_payroll_verify_locked_snapshot((int)$payrollRun['id']);
+  if(bo_pv_ready())$payrollValidation=bo_pv_signoff_state($payrollRun);
  }else{
   // Before first Save Draft: this is ONLY a temporary, unsaved preview.
   $payrollCalc=bo_payroll_compute($month);
@@ -352,13 +369,69 @@ if($payrollReady){
 
 <?php if($payrollCalc): ?><div class="card section"><h3>Kontrol Budget per Unit <?= $payrollSnapshotSaved?"(Snapshot tersimpan)":"(Preview)" ?></h3><div class="table-wrap"><table><thead><tr><th>Unit</th><th>Omset Bruto</th><th>Metode Insentif</th><th>Pengurangan Non-Gaji</th><th>Basis Omset</th><th>% Penggajian</th><th>Budget Penggajian</th><th>% Admin</th><th>Budget Admin</th><th>Gaji Pokok + Lembur</th><th>Gaji Tenaga Harian</th><th>Sisa untuk Insentif</th><th>Insentif Khusus Produk</th><th>Bagian Admin Terpakai</th><th>Realisasi THP</th><th>Selisih Penggajian</th></tr></thead><tbody><?php foreach($payrollCalc['unit_summary'] as $us): $boGrossDetail='';if(($us['unit_type']??'')==='backoffice'){$boGrossDetail='Belitung '.money_id($payrollCalc['financial']['backoffice_gross_belitung']??0).' · Bangka '.money_id($payrollCalc['financial']['backoffice_gross_bangka']??0);$dg=(float)($payrollCalc['financial']['backoffice_gross_dapur_external']??0);if($dg>0)$boGrossDetail.=' · Dapur eksternal '.money_id($dg);} ?><tr><td><b><?=e($us['unit_name'])?></b><br><small><?=e($us['unit_type'])?></small></td><td><?=money_id($us['revenue_gross']??$us['revenue'])?><?php if($boGrossDetail!==''): ?><br><small><?=e($boGrossDetail)?></small><?php endif; ?></td><td><span class="badge"><?=($us['incentive_method']??'kpi')==='equal'?'Tanpa KPI':'KPI'?></span></td><td><?=money_id($us['revenue_non_salary_deduction']??0)?></td><td><?=money_id($us['revenue'])?></td><td><?php if(($us['unit_type']??'')==='backoffice'): ?>Belitung <?=e(number_format((float)($us['bo_belitung_percentage']??0),2,',','.'))?>%<br><small>Bangka <?=e(number_format((float)($us['bo_bangka_percentage']??0),2,',','.'))?>%</small><?php else: ?><?=e(number_format((float)$us['percentage'],2,',','.'))?>%<?php endif; ?></td><td><?=money_id($us['budget'])?></td><td><?=e(number_format((float)($us['admin_percentage']??0),2,',','.'))?>%</td><td><?=money_id($us['admin_budget']??0)?></td><td><?=money_id($us['fixed_gross'])?></td><td><?=money_id($us['daily_worker_salary']??0)?></td><td><?=money_id($us['incentive_pool'])?></td><td><?=money_id($us['special_incentive_pool']??0)?></td><td><?=money_id($us['admin_share_total']??0)?></td><td><?=money_id($us['realization'])?></td><td><span class="badge <?=!empty($us['over_budget'])?'danger':'ok'?>"><?=money_id($us['variance'])?></span></td></tr><?php endforeach; ?></tbody></table></div></div><?php endif; ?>
 
+<?php if($month==='2026-11' && !$payrollLocked && $canWrite && strtolower((string)($user['role_key']??''))==='owner'): ?>
+<div class="card section" style="border:1px solid #d0a34d"><h3>Pemulihan Input November 2026 — Acuan Excel</h3>
+<p class="muted">Hanya untuk pemulihan komponen input (gaji pokok, lembur, BPJS, PPh21, bagian admin, faktor pembayaran insentif Dapur, pengurangan omset/gaji harian, serta dasar komisi Sepiak/Jajanan). Angka KPI tetap memakai data KPI Final. <b>Tidak mengubah aplikasi ADN/Dapur, tidak menghitung ulang Draft secara otomatis, dan tidak menyentuh bulan lainnya.</b></p>
+<form method="post"><input type="hidden" name="csrf" value="<?=e($csrf)?>"><input type="hidden" name="action" value="import_payroll_nov_excel_inputs"><button class="btn" data-confirm="PULIHKAN INPUT NOVEMBER SESUAI EXCEL? Data input saat ini akan diganti; nilai sebelum & sesudah dicatat dalam DB. Snapshot Draft tidak berubah sampai Hitung Ulang & Simpan Draft dijalankan. Pastikan backup sudah dibuat.">Pulihkan Input Excel November (Owner)</button></form>
+<small class="muted">Setelah pemulihan: Hitung Ulang & Simpan Draft → cocokkan setiap komponen → Simpan Validasi per unit & pegawai → Sahkan Validasi Akhir → Final & Kunci.</small></div>
+<?php endif; ?>
 <div class="card section"><div class="section-head"><div><h3>Perhitungan Payroll</h3><div class="muted">Basis omset dihitung lebih dulu setelah Pengurangan Omset Non-Gaji. Budget Penggajian = basis omset × % Penggajian; Budget Admin = basis omset × % Admin. Insentif = sisa Budget Penggajian setelah gaji pokok + lembur, dan khusus Dapur juga dikurangi Gaji Tenaga Harian. Unit mode KPI membagi sisa menurut KPI; unit Tanpa KPI mengikuti metode unit. Dapur membagi insentif 20% kehadiran + 80% poin kerja sesuai Excel November. Untuk Toko KPI bobot = (kehadiran/10) + (skor KPI Final/10). Insentif khusus produk terpisah dan dapat diatur per periode. Cuti dihitung per tanggal: pegawai tidak ikut pool hanya pada cuti efektif (periode cuti yang jadwal finalnya Kerja), sedangkan Libur tetap eligible. Toko KPI mengikuti anggaran insentif normal/efektif menurut Excel, tanpa redistribusi; unit lainnya mengikuti pembagian pool harian. Hari libur tetap eligible. Terlambat/pulang cepat mengurangi insentif pegawai terkait saja. BPJS Kesehatan, BPJS Ketenagakerjaan, PPh 21, punishment dan kasbon mengurangi THP.</div></div><?php if(!$payrollLocked&&$canWrite): ?><div class="finance-actions">
 <form method="post"><input type="hidden" name="csrf" value="<?=e($csrf)?>"><input type="hidden" name="action" value="recalculate_payroll"><button class="btn" <?php if($payrollDraftSaved): ?>data-confirm="Hitung ulang akan mengganti nilai Draft yang sedang tampil dengan hasil terbaru. Versi lama diarsipkan. Lanjut?"<?php endif; ?>><?=$payrollDraftSaved?'Hitung Ulang & Simpan Draft':'Simpan Draft'?></button></form>
-<?php if($payrollDraftSaved): ?><form method="post"><input type="hidden" name="csrf" value="<?=e($csrf)?>"><input type="hidden" name="action" value="finalize_payroll"><button class="btn primary" data-confirm="FINAL & KUNCI snapshot DRAFT tersimpan (tanpa hitung ulang). Periode ini tidak bisa lagi diedit. Sudah cocok dengan Excel dan data gaji?">Final & Kunci</button></form><?php endif; ?>
+<?php if($payrollDraftSaved): ?><form method="post"><input type="hidden" name="csrf" value="<?=e($csrf)?>"><input type="hidden" name="action" value="finalize_payroll"><button class="btn primary" <?=(empty($payrollValidation['signed']))?'disabled':''?> data-confirm="FINAL & KUNCI snapshot DRAFT tersimpan dan seluruh bukti validasi dalam database. Periode tidak bisa diedit lagi.">Final & Kunci</button></form><?php endif; ?>
 </div><?php endif; ?></div>
 <?php $payrollWarnings=array_values(array_unique(array_merge((array)($payrollCalc['financial_errors']??[]),(array)($payrollCalc['kpi_errors']??[]),(array)($payrollCalc['payroll_errors']??[]))));if($payrollWarnings): ?><div class="alert danger"><strong>Perhitungan payroll memerlukan verifikasi (<?=count($payrollWarnings)?> masalah). Finalisasi diblokir hingga seluruh sumber valid.</strong><details style="margin-top:6px"><summary>Lihat detail masalah</summary><ul><?php foreach($payrollWarnings as $er): ?><li><?=e($er)?></li><?php endforeach; ?></ul></details></div><?php endif; ?>
 <div class="table-wrap"><table><thead><tr><th>Pegawai</th><th>Unit</th><th>Gapok</th><th>Lembur</th><th>Hari Cuti Efektif</th><th>Omset Saat Cuti</th><th>Basis Omset Eligible</th><th>Insentif Reguler bruto</th><th>Faktor Bayar</th><th>Insentif Khusus Produk</th><th>Pot. Terlambat</th><th>Insentif Final</th><th>Potongan Lain</th><th>THP</th><th>Aksi</th></tr></thead><tbody>
 <?php foreach($payrollItems as $it): $snap=$payrollSnapshotSaved;$nm=$snap?$it['employee_name_snapshot']:$it['employee_name'];$totalPot=(float)($it['bpjs_kesehatan']??0)+(float)($it['bpjs_ketenagakerjaan']??0)+(float)($it['pph21']??0)+(float)($it['punishment']??0)+(float)($it['kasbon']??0);$slipUrl='payroll_slip.php?'.http_build_query(['month'=>$month,'assignment_id'=>(int)($it['assignment_id']??0),'bo_user_id'=>(int)($it['bo_user_id']??0)]); ?><tr><td><b><?=e($nm)?></b><br><small><?=e($snap?$it['role_key_snapshot']:$it['role_key'])?></small></td><td><?=e($snap?$it['unit_name_snapshot']:$it['unit_name'])?></td><td><?=money_id($it['base_salary']??0)?></td><td><?=money_id($it['overtime']??0)?></td><td><?=e(number_format((float)($it['leave_effective_days']??0),0,',','.'))?> hari</td><td><?=money_id($it['leave_revenue']??0)?></td><td><?=money_id($it['eligible_revenue']??($it['revenue_base']??0))?></td><td><?=money_id($it['incentive_gross']??$it['incentive']??0)?></td><td><?=e(number_format((float)($it['incentive_payout_pct']??100),0,',','.'))?>%</td><td><?=money_id($it['special_incentive']??0)?></td><td><?=money_id($it['late_early_deduction']??0)?></td><td><b><?=money_id($snap?($it['incentive_amount']??0):($it['incentive']??0))?></b></td><td><?=money_id($totalPot)?></td><td><b><?=money_id($it['take_home']??0)?></b></td><td><a class="btn" target="_blank" href="<?=e($slipUrl)?>">Slip Gaji</a></td></tr><?php endforeach;if(!$payrollItems): ?><tr><td colspan="15">Belum ada pegawai eligible untuk payroll.</td></tr><?php endif; ?></tbody></table></div></div>
+<?php if($payrollDraftSaved && bo_pv_ready() && $payrollValidation): ?>
+<style>
+.payroll-validate-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px}
+.payroll-validate-grid label{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600}
+.payroll-validate-grid input{max-width:100%;padding:6px 8px}
+.payroll-validation-item{padding:10px 0;border-bottom:1px solid #dce3e9}
+.payroll-validation-item summary{cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.payroll-validation-fields{padding:12px;background:rgba(148,163,184,.06);border-radius:8px;margin-top:8px}
+</style>
+<div class="card section" id="payrollValidation">
+ <div class="section-head"><div><h3>Validasi Akhir vs Excel — Tersimpan di Database</h3>
+  <p class="muted">Bandingkan <b>unit dan setiap pegawai</b> dengan acuan Excel. Nominal BO dibaca dari snapshot Draft yang sudah disimpan. Perubahan hasil wajib melalui Hitung Ulang & Simpan Draft, lalu divalidasi ulang. Tidak ada perubahan otomatis pada ADN/Dapur.</p></div>
+  <div><b><?=e($payrollValidation['valid'])?>/<?=e($payrollValidation['total'])?></b> cocok <span class="badge <?=$payrollValidation['signed']?'ok':'warn'?>"><?=$payrollValidation['signed']?'DISAHKAN':'BELUM DISAHKAN'?></span></div>
+ </div>
+ <?php foreach(['unit'=>'Validasi Anggaran per Unit','employee'=>'Validasi Rincian per Pegawai'] as $type=>$heading): ?>
+ <h4><?=e($heading)?></h4>
+ <?php foreach(($payrollValidation['rows'][$type]??[]) as $key=>$row):
+  $event=$payrollValidation['events'][$type][$key]??null;
+  $fixedExcel=bo_pv_excel_reference($month,$type,$key);
+  $target=$fixedExcel??(($event&&is_array(json_decode((string)$event['reference_json'],true)))?json_decode((string)$event['reference_json'],true):[]);
+  $actual=bo_pv_actual($row,$type);
+  $fields=$type==='unit'?bo_pv_unit_fields():bo_pv_employee_fields();
+  $title=$type==='unit'?(string)($row['unit_name']??$key):(string)($row['employee_name_snapshot']??$row['employee_name']??$key);
+  $valid=$event&&$event['status']==='matched'&&hash_equals((string)$event['snapshot_sha256'],bo_pv_snapshot_hash($row,$type));
+  $status=$valid?'SESUAI':($event?'BELUM SESUAI':'BELUM DIVALIDASI');
+ ?>
+ <details class="payroll-validation-item"><summary><span><b><?=e($title)?></b> <small class="muted"><?=e($key)?></small></span><span class="badge <?=$valid?'ok':'warn'?>"><?=e($status)?></span></summary>
+ <div class="payroll-validation-fields">
+ <?php if($event): ?><div class="muted">Validasi #<?=(int)$event['id']?> pada <?=e($event['validated_at'])?> oleh User #<?=(int)$event['validated_by']?>. Selisih terbesar: <?=money_id($event['max_difference'])?>.</div>
+ <?php $detail=json_decode((string)$event['differences_json'],true);$different=array_filter(is_array($detail)?$detail:[],static fn($d)=>empty($d['matches']));if($different): ?>
+ <div class="alert danger"><b>Komponen belum sesuai:</b><div class="table-wrap"><table><thead><tr><th>Komponen</th><th>BO</th><th>Excel/Acuan</th><th>Selisih (BO − Acuan)</th></tr></thead><tbody>
+ <?php foreach($different as $f=>$v): ?><tr><td><?=e($fields[$f]??$f)?></td><td><?=e(number_format((float)($v['actual']??0),2,',','.'))?></td><td><?=e(number_format((float)($v['reference']??0),2,',','.'))?></td><td><?=e(number_format((float)($v['difference']??0),2,',','.'))?></td></tr><?php endforeach; ?>
+ </tbody></table></div></div>
+ <?php endif; ?><?php endif; ?>
+ <?php if($canWrite): ?>
+ <form method="post"><input type="hidden" name="csrf" value="<?=e($csrf)?>"><input type="hidden" name="action" value="validate_payroll_target"><input type="hidden" name="target_type" value="<?=e($type)?>"><input type="hidden" name="target_key" value="<?=e($key)?>">
+ <label>Sumber rujukan (nama file dan sheet)<input name="source_label" required minlength="3" maxlength="200" value="<?=e($event['source_label']??bo_pv_excel_source($month))?>"></label>
+ <div class="payroll-validate-grid">
+ <?php foreach($fields as $field=>$caption): $value=$target[$field]??''; ?><label><?=e($caption)?>
+  <small class="muted">BO: <?=e(number_format($actual[$field]??0,2,',','.'))?></small>
+  <input type="number" name="reference[<?=e($field)?>]" step="any" required value="<?=e($value)?>" <?=$fixedExcel!==null?'readonly':''?>></label><?php endforeach; ?>
+ </div><div class="section"><button class="btn primary" data-confirm="Simpan hasil pembandingan sebagai catatan audit baru? Acuan tidak mengubah perhitungan BO.">Simpan & Validasi <?=e($type==='unit'?'Unit':'Pegawai')?></button></div></form>
+ <?php else: ?><p class="muted">Validasi hanya untuk Owner/Admin.</p><?php endif; ?>
+ </div></details>
+ <?php endforeach; ?>
+ <?php endforeach; ?>
+ <?php if($canWrite): ?><form method="post" class="section"><input type="hidden" name="csrf" value="<?=e($csrf)?>"><input type="hidden" name="action" value="signoff_payroll_validation"><button class="btn primary" <?=$payrollValidation['valid']<$payrollValidation['total']?'disabled':''?> data-confirm="Sahkan bukti validasi seluruh unit dan seluruh pegawai untuk Draft versi ini?">Sahkan Validasi Akhir</button><small class="muted">Tanda tangan & snapshot validasi disimpan secara permanen di DB. Final & Kunci hanya aktif setelah semuanya cocok dan disahkan.</small></form><?php endif; ?>
+</div>
+<?php elseif($payrollDraftSaved && !bo_pv_ready()): ?><div class="alert danger section">Migrasi validasi belum diimpor. Jalankan <b>db/20261204_014_payroll_validation_effective_placement.sql</b>. Final & Kunci diblokir hingga seluruh validasi tersimpan.</div><?php endif; ?>
+
 <?php if($payrollLocked): ?><div class="alert section">Payroll <?=e($month)?> sudah <b><?=e(strtoupper($payrollRun['status']))?></b>. Snapshot omset, KPI, persentase dan nominal terkunci.<?php if(($payrollRun['status']??'')==='final'): ?><form method="post" style="display:inline-block;margin-left:8px"><input type="hidden" name="csrf" value="<?=e($csrf)?>"><input type="hidden" name="action" value="mark_payroll_paid"><button class="btn primary" data-confirm="Tandai payroll ini sudah dibayar?">Tandai Dibayar</button></form><?php endif; ?></div><?php endif; ?>
 <?php if($payrollSnapshotSaved): ?>
 <div class="card section"><h3>Histori Penyimpanan Payroll</h3><div class="muted">Setiap perubahan Draft, finalisasi, dan pembayaran tersimpan sebagai arsip terpisah di database. Histori lama tidak ditimpa.</div>

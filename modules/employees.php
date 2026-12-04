@@ -24,11 +24,11 @@ function bo_emp_check_csrf(): void {
 function bo_emp_valid_month(string $m): bool {return (bool)preg_match('/^\d{4}-(0[1-9]|1[0-2])$/',$m);}
 function bo_emp_valid_date_in_month(string $d,string $m): bool {return preg_match('/^\d{4}-\d{2}-\d{2}$/',$d)&&str_starts_with($d,$m.'-')&&$d>=($m.'-01')&&$d<=date('Y-m-t',strtotime($m.'-01'));}
 function bo_emp_schedule_ready(): bool {return function_exists('bo_table_exists')&&bo_table_exists('bo_employee_schedule_days')&&bo_table_exists('bo_employee_leave_periods');}
-function bo_emp_schedule_people(): array {
+function bo_emp_schedule_people(?string $month=null): array {
   $out=[];
-  $rows=bo_exec("SELECT a.id assignment_id,a.source_system,a.system_key,a.system_name,a.external_employee_id,a.role_key,a.role_label,a.location,p.canonical_name FROM bo_employee_assignments a JOIN bo_employee_people p ON p.id=a.person_id WHERE a.is_active=1 AND p.is_active=1 AND p.manually_disabled=0 AND LOWER(TRIM(COALESCE(a.role_key,''))) NOT IN ('owner','superadmin')".bo_employee_assignment_filter_sql()." ORDER BY a.source_system,a.system_name,p.canonical_name")->fetchAll()?:[];
+  $rows=bo_exec("SELECT a.id assignment_id,a.source_system,a.system_key,a.system_name,a.external_employee_id,a.role_key,a.role_label,a.location,p.canonical_name FROM bo_employee_assignments a JOIN bo_employee_people p ON p.id=a.person_id WHERE a.is_active=1 AND p.is_active=1 AND p.manually_disabled=0 AND LOWER(TRIM(COALESCE(a.role_key,''))) NOT IN ('owner','superadmin')".bo_employee_assignment_filter_sql('a','p',$month)." ORDER BY a.source_system,a.system_name,p.canonical_name")->fetchAll()?:[];
   foreach($rows as $r){$r['employee_key']='assignment:'.(int)$r['assignment_id'];$r['source_label']=(string)$r['source_system']==='dapur'?'Dapur':'Toko';$out[]=$r;}
-  if(bo_table_exists('bo_users'))foreach(bo_exec("SELECT u.id,u.name,u.username,u.role_key FROM bo_users u WHERE u.is_active=1 AND LOWER(TRIM(u.role_key))='admin'".bo_employee_admin_filter_sql()." ORDER BY u.name")->fetchAll()?:[] as $r){$out[]=['employee_key'=>'admin:'.(int)$r['id'],'canonical_name'=>(string)$r['name'],'system_name'=>'Back Office','source_label'=>'Back Office','role_label'=>'Admin','role_key'=>'admin','external_employee_id'=>(string)$r['username'],'location'=>''];}
+  if(bo_table_exists('bo_users'))foreach(bo_exec("SELECT u.id,u.name,u.username,u.role_key FROM bo_users u WHERE u.is_active=1 AND LOWER(TRIM(u.role_key))='admin'".bo_employee_admin_filter_sql('u',$month)." ORDER BY u.name")->fetchAll()?:[] as $r){$out[]=['employee_key'=>'admin:'.(int)$r['id'],'canonical_name'=>(string)$r['name'],'system_name'=>'Back Office','source_label'=>'Back Office','role_label'=>'Admin','role_key'=>'admin','external_employee_id'=>(string)$r['username'],'location'=>''];}
   return $out;
 }
 
@@ -66,14 +66,18 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
       if(!$selected)throw new RuntimeException('Penempatan yang dipilih tidak aktif atau tidak cocok dengan email.');
       $assignmentId=$kind==='assignment'?$candidateId:null;
       $boUserId=$kind==='admin'?$candidateId:null;
-      $old=bo_exec('SELECT assignment_id,bo_user_id FROM bo_employee_primary_assignments WHERE person_id=? FOR UPDATE',[$personId])->fetch();
-      $oldId=$old&&$old['assignment_id']!==null?(int)$old['assignment_id']:null;
-      $oldBo=$old&&$old['bo_user_id']!==null?(int)$old['bo_user_id']:null;
-      bo_exec('INSERT INTO bo_employee_primary_assignments(person_id,assignment_id,bo_user_id,selected_by,selected_at) VALUES(?,?,?,?,NOW()) ON DUPLICATE KEY UPDATE assignment_id=VALUES(assignment_id),bo_user_id=VALUES(bo_user_id),selected_by=VALUES(selected_by),selected_at=NOW()',[$personId,$assignmentId,$boUserId,$uid]);
-      if($oldId!==$assignmentId||$oldBo!==$boUserId)bo_exec('INSERT INTO bo_employee_primary_assignment_logs(person_id,previous_assignment_id,previous_bo_user_id,new_assignment_id,new_bo_user_id,changed_by) VALUES(?,?,?,?,?,?)',[$personId,$oldId,$oldBo,$assignmentId,$boUserId,$uid]);
+      if(!bo_employee_placement_ready())throw new RuntimeException('Import migrasi 014 (penempatan per bulan) terlebih dahulu.');
+      if(!bo_emp_valid_month($month))throw new RuntimeException('Periode penempatan tidak valid.');
+      $locked=bo_exec("SELECT id FROM bo_payroll_runs WHERE payroll_month=? AND status IN ('final','paid') LIMIT 1",[$month])->fetch();
+      if($locked)throw new RuntimeException('Penempatan '.$month.' sudah Final/Paid dan tidak boleh diganti.');
+      $old=bo_employee_selected_placement($personId,$month);
+      $oldId=$old['assignment_id']!==null?(int)$old['assignment_id']:null;
+      $oldBo=$old['bo_user_id']!==null?(int)$old['bo_user_id']:null;
+      bo_exec('INSERT INTO bo_employee_placement_effective(person_id,effective_from_month,assignment_id,bo_user_id,selected_by,selected_at) VALUES(?,?,?,?,?,NOW()) ON DUPLICATE KEY UPDATE assignment_id=VALUES(assignment_id),bo_user_id=VALUES(bo_user_id),selected_by=VALUES(selected_by),selected_at=NOW()',[$personId,$month,$assignmentId,$boUserId,$uid]);
+      if($oldId!==$assignmentId||$oldBo!==$boUserId)bo_exec('INSERT INTO bo_employee_primary_assignment_logs(person_id,previous_assignment_id,previous_bo_user_id,new_assignment_id,new_bo_user_id,changed_by,effective_from_month) VALUES(?,?,?,?,?,?,?)',[$personId,$oldId,$oldBo,$assignmentId,$boUserId,$uid,$month]);
       bo_db()->commit();
       $label=$kind==='assignment'?(string)$selected['system_name']:'Back Office ('.(string)$selected['name'].')';
-      bo_employees_redirect('Penempatan aktif '.(string)$person['canonical_name'].' untuk perhitungan baru di Back Office: '.$label.'. Data sumber dan payroll Final tidak diubah.','success',$month);
+      bo_employees_redirect('Penempatan mulai '. $month .' '.(string)$person['canonical_name'].' di Back Office: '.$label.'. Data sumber dan payroll Final tidak diubah. Draft periode tersebut perlu dihitung ulang dan divalidasi kembali.','success',$month);
     }
     if($action==='toggle_employee'){
       $id=(int)($_POST['id'] ?? 0);
@@ -84,6 +88,10 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
       bo_employees_redirect(($disabled?'Pegawai dinonaktifkan dan dikeluarkan dari perhitungan.':'Pegawai diaktifkan kembali.'),'success',$month);
     }
     if(in_array($action,['save_schedule','add_leave','delete_leave'],true)&&!bo_emp_schedule_ready())throw new RuntimeException('Import db/20261005_010_schedule_leave_eligibility.sql terlebih dahulu.');
+    if(in_array($action,['save_schedule','add_leave','delete_leave'],true) && bo_table_exists('bo_payroll_runs')){
+      $locked=bo_exec("SELECT id FROM bo_payroll_runs WHERE payroll_month=? AND status IN ('final','paid') LIMIT 1",[$month])->fetch();
+      if($locked)throw new RuntimeException('Jadwal/cuti '.$month.' sudah Final/Paid dan terkunci.');
+    }
     if($action==='save_schedule'){
       $key=trim((string)($_POST['employee_key']??''));if(!preg_match('/^(assignment|admin):\d+$/',$key))throw new RuntimeException('Pegawai jadwal tidak valid.');
       $statuses=(array)($_POST['status']??[]);$notes=(array)($_POST['day_notes']??[]);$first=$month.'-01';$last=date('Y-m-t',strtotime($first));
@@ -114,8 +122,8 @@ $src=(string)($_GET['source'] ?? 'all');
 $status=(string)($_GET['status'] ?? 'active');
 if(!in_array($src,['all','adena','dapur'],true)) $src='all';
 if(!in_array($status,['active','inactive','all'],true)) $status='active';
-$duplicateEmails=bo_employee_assignment_conflicts();$choiceReady=bo_employee_choice_ready();$csrf=bo_emp_csrf();
-$rows=bo_employee_rows($src,$status);$scheduleReady=bo_emp_schedule_ready();$schedulePeople=$scheduleReady?bo_emp_schedule_people():[];$schedule=[];$leaves=[];
+$duplicateEmails=bo_employee_assignment_conflicts($month);$choiceReady=bo_employee_choice_ready();$csrf=bo_emp_csrf();
+$rows=bo_employee_rows($src,$status);$scheduleReady=bo_emp_schedule_ready();$schedulePeople=$scheduleReady?bo_emp_schedule_people($month):[];$schedule=[];$leaves=[];
 if($scheduleReady){foreach(bo_exec('SELECT employee_key,work_date,planned_status,final_status,notes FROM bo_employee_schedule_days WHERE schedule_month=?',[$month])->fetchAll()?:[] as $r)$schedule[(string)$r['employee_key']][(string)$r['work_date']]=$r;foreach(bo_exec('SELECT id,employee_key,start_date,end_date,notes FROM bo_employee_leave_periods WHERE leave_month=? ORDER BY start_date',[$month])->fetchAll()?:[] as $r)$leaves[(string)$r['employee_key']][]=$r;}
 $calendar=[];$first=$month.'-01';$last=date('Y-m-t',strtotime($first));for($d=$first;$d<=$last;$d=date('Y-m-d',strtotime($d.' +1 day')))$calendar[]=$d;
 $schedulePayload=['month'=>$month,'calendar'=>$calendar,'schedule'=>$schedule,'leaves'=>$leaves];
@@ -131,7 +139,7 @@ $schedulePayload=['month'=>$month,'calendar'=>$calendar,'schedule'=>$schedule,'l
 <?php if($duplicateEmails): ?>
 <div class="card section" id="konflikEmailPegawai" style="border:1px solid #f59e0b">
  <div class="section-head"><div><h3>⚠ Email sama di beberapa cabang / tempat — <?=count($duplicateEmails)?> pegawai</h3>
- <div class="muted">Pilih <b>satu penempatan aktif</b> untuk perhitungan payroll, KPI, absensi, dan jadwal baru di Back Office. Data pegawai pada sistem asal (ADN/Dapur) tidak diubah. Hasil payroll yang sudah Final/Paid tetap terkunci.</div></div></div>
+ <div class="muted">Pilih <b>satu penempatan aktif per periode</b> untuk payroll, KPI, absensi, dan jadwal baru di Back Office. Data pegawai pada sistem asal (ADN/Dapur) tidak diubah. Hasil payroll yang sudah Final/Paid tetap terkunci.</div></div></div>
  <?php foreach($duplicateEmails as $p): ?>
  <div class="employee-choice-row" style="border-top:1px solid #e5e7eb;padding:12px 0">
  <b><?=e($p['canonical_name'])?></b> <span class="muted">(<?=e($p['email_norm'])?>)</span>
@@ -140,7 +148,7 @@ $schedulePayload=['month'=>$month,'calendar'=>$calendar,'schedule'=>$schedule,'l
  <form method="post" style="display:flex;gap:8px;align-items:end;flex-wrap:wrap;margin-top:8px">
   <input type="hidden" name="csrf" value="<?=e($csrf)?>"><input type="hidden" name="action" value="select_primary_assignment"><input type="hidden" name="person_id" value="<?=(int)$p['id']?>">
   <input type="hidden" name="source" value="<?=e($src)?>"><input type="hidden" name="status" value="<?=e($status)?>"><input type="hidden" name="month" value="<?=e($month)?>">
-  <label style="min-width:260px;flex:1">Penempatan aktif di Back Office
+  <label style="min-width:260px;flex:1">Penempatan aktif sejak <?=e($month)?> (mengikuti aturan cabang)
    <select name="choice_key" required>
     <option value="">— Pilih cabang/tempat —</option>
     <?php foreach($p['assignments'] as $a): ?><option value="assignment:<?=(int)$a['id']?>" <?=(int)$p['selected_assignment_id']===(int)$a['id']?'selected':''?>><?=e($a['system_name'])?> · <?=e($a['role_label']?:$a['role_key'])?> · <?=e($a['location'])?> [<?=e($a['system_key'])?>]</option><?php endforeach; ?>

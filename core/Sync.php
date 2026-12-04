@@ -11,36 +11,58 @@ function bo_norm_email(?string $email): string {
 function bo_employee_choice_ready(): bool {
   return function_exists('bo_table_exists') && bo_table_exists('bo_employee_primary_assignments');
 }
-function bo_employee_assignment_filter_sql(string $assignmentAlias='a',string $personAlias='p'): string {
-  if(!bo_employee_choice_ready()) return '';
-  // Satu pilihan untuk email yang muncul di >=2 penempatan termasuk
-  // akun pegawai Back Office yang memiliki email sama.
-  return " AND (COALESCE(TRIM({$personAlias}.email_norm),'')=''
-    OR ((SELECT COUNT(*) FROM bo_employee_assignments ax
-          WHERE ax.person_id={$personAlias}.id AND ax.is_active=1
-          AND LOWER(TRIM(COALESCE(ax.role_key,''))) NOT IN ('owner','superadmin'))
+function bo_employee_placement_ready(): bool {
+ return bo_employee_choice_ready() && bo_table_exists('bo_employee_placement_effective');
+}
+function bo_employee_month_sql(?string $month): string {
+ $month=$month ?: (string)date('Y-m');
+ if(!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/',$month))throw new RuntimeException('Bulan penempatan tidak valid.');
+ return $month; // constrained ISO month, safely included in literal SQL expression
+}
+function bo_employee_placement_selection_sql(string $personExpr,string $field,?string $month=null): string {
+ if(!in_array($field,['assignment_id','bo_user_id'],true))throw new RuntimeException('Field pilihan penempatan tidak valid.');
+ $legacy="(SELECT pa.{$field} FROM bo_employee_primary_assignments pa WHERE pa.person_id={$personExpr})";
+ if(!bo_employee_placement_ready())return $legacy;
+ $m=bo_employee_month_sql($month);
+ $exists="EXISTS(SELECT 1 FROM bo_employee_placement_effective pe WHERE pe.person_id={$personExpr} AND pe.effective_from_month<='{$m}')";
+ $latest="(SELECT pe.{$field} FROM bo_employee_placement_effective pe WHERE pe.person_id={$personExpr} AND pe.effective_from_month<='{$m}' ORDER BY pe.effective_from_month DESC LIMIT 1)";
+ return "(CASE WHEN {$exists} THEN {$latest} ELSE {$legacy} END)";
+}
+function bo_employee_assignment_filter_sql(string $assignmentAlias='a',string $personAlias='p',?string $month=null): string {
+ if(!bo_employee_choice_ready())return '';
+ $email="{$personAlias}.email_norm";
+ $choice=bo_employee_placement_selection_sql("{$personAlias}.id",'assignment_id',$month);
+ return " AND (COALESCE(TRIM({$email}),'')=''
+    OR ((SELECT COUNT(*) FROM bo_employee_assignments ax WHERE ax.person_id={$personAlias}.id AND ax.is_active=1
+         AND LOWER(TRIM(COALESCE(ax.role_key,''))) NOT IN ('owner','superadmin'))
       + (SELECT COUNT(*) FROM bo_users ux WHERE ux.is_active=1 AND LOWER(TRIM(COALESCE(ux.role_key,'')))='admin'
-          AND LOWER(TRIM(COALESCE(ux.email,'')))={$personAlias}.email_norm))<=1
-    OR EXISTS(SELECT 1 FROM bo_employee_primary_assignments pa
-        WHERE pa.person_id={$personAlias}.id AND pa.assignment_id={$assignmentAlias}.id))";
+          AND LOWER(TRIM(COALESCE(ux.email,'')))={$email}))<=1
+    OR {$choice}={$assignmentAlias}.id)";
 }
-function bo_employee_admin_filter_sql(string $adminAlias='u'): string {
-  if(!bo_employee_choice_ready()) return '';
-  // Admin BO yang emailnya juga dipakai pegawai toko/dapur wajib dipilih
-  // secara eksplisit agar tidak muncul sebagai THP orang yang sama dua kali.
-  return " AND (COALESCE(TRIM({$adminAlias}.email),'')=''
-    OR NOT EXISTS(
-       SELECT 1 FROM bo_employee_people p
-       JOIN bo_employee_assignments a ON a.person_id=p.id AND a.is_active=1
-         AND LOWER(TRIM(COALESCE(a.role_key,''))) NOT IN ('owner','superadmin')
-       WHERE p.email_norm=LOWER(TRIM({$adminAlias}.email))
-         AND p.is_active=1 AND p.manually_disabled=0)
+function bo_employee_admin_filter_sql(string $adminAlias='u',?string $month=null): string {
+ if(!bo_employee_choice_ready())return '';
+ // A single admin record with duplicate email must be chosen through the same effective-dated placement.
+ $choice=bo_employee_placement_selection_sql('p.id','bo_user_id',$month);
+ return " AND (COALESCE(TRIM({$adminAlias}.email),'')=''
+    OR NOT EXISTS(SELECT 1 FROM bo_employee_people p
+        JOIN bo_employee_assignments a ON a.person_id=p.id AND a.is_active=1
+          AND LOWER(TRIM(COALESCE(a.role_key,''))) NOT IN ('owner','superadmin')
+        WHERE p.is_active=1 AND p.manually_disabled=0
+          AND p.email_norm=LOWER(TRIM({$adminAlias}.email)))
     OR EXISTS(SELECT 1 FROM bo_employee_people p
-       JOIN bo_employee_primary_assignments pa ON pa.person_id=p.id
-       WHERE p.email_norm=LOWER(TRIM({$adminAlias}.email))
-         AND pa.bo_user_id={$adminAlias}.id))";
+        WHERE p.is_active=1 AND p.manually_disabled=0 AND p.email_norm=LOWER(TRIM({$adminAlias}.email))
+          AND {$choice}={$adminAlias}.id))";
 }
-function bo_employee_assignment_conflicts(): array {
+function bo_employee_selected_placement(int $personId,?string $month=null): array {
+ $month=bo_employee_month_sql($month);
+ if(bo_employee_placement_ready()){
+  $r=bo_exec('SELECT assignment_id,bo_user_id,effective_from_month FROM bo_employee_placement_effective WHERE person_id=? AND effective_from_month<=? ORDER BY effective_from_month DESC LIMIT 1',[$personId,$month])->fetch();
+  if($r)return ['assignment_id'=>$r['assignment_id'],'bo_user_id'=>$r['bo_user_id'],'effective_from_month'=>$r['effective_from_month']];
+ }
+ $r=bo_exec('SELECT assignment_id,bo_user_id FROM bo_employee_primary_assignments WHERE person_id=?',[$personId])->fetch();
+ return $r?:['assignment_id'=>null,'bo_user_id'=>null];
+}
+function bo_employee_assignment_conflicts(?string $month=null): array {
   if(!bo_employee_choice_ready()) return [];
   $people=bo_exec("SELECT p.id,p.canonical_name,p.email_norm,
        pa.assignment_id selected_assignment_id,pa.bo_user_id selected_bo_user_id,
@@ -57,6 +79,10 @@ function bo_employee_assignment_conflicts(): array {
       HAVING COUNT(DISTINCT a.id)+admin_count>1
       ORDER BY p.canonical_name")->fetchAll()?:[];
   foreach($people as &$p){
+    $selected=bo_employee_selected_placement((int)$p['id'],$month);
+    $p['selected_assignment_id']=$selected['assignment_id']??null;
+    $p['selected_bo_user_id']=$selected['bo_user_id']??null;
+    $p['effective_from_month']=$selected['effective_from_month']??null;
     $p['assignments']=bo_exec("SELECT id,source_system,system_key,system_name,external_employee_id,role_key,role_label,location,is_active
        FROM bo_employee_assignments WHERE person_id=? AND is_active=1
        AND LOWER(TRIM(COALESCE(role_key,''))) NOT IN ('owner','superadmin')
@@ -73,8 +99,8 @@ function bo_employee_assignment_conflicts(): array {
   return $people;
 }
 
-function bo_employee_unresolved_conflicts(): array {
-  return array_values(array_filter(bo_employee_assignment_conflicts(),static fn($p)=>!$p['resolved']));
+function bo_employee_unresolved_conflicts(?string $month=null): array {
+  return array_values(array_filter(bo_employee_assignment_conflicts($month),static fn($p)=>!$p['resolved']));
 }
 
 function bo_employee_identity_key(array $row,string $systemKey): string {

@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__.'/OperationalSummary.php';
 require_once __DIR__.'/Sync.php';
+require_once __DIR__.'/PayrollValidation.php';
 
 function bo_payroll_column_exists(string $table,string $column): bool {
  try{$st=bo_exec('SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?',[$table,$column]);return (int)$st->fetchColumn()>0;}catch(Throwable $e){return false;}
@@ -68,8 +69,8 @@ function bo_payroll_seed_period(string $month): void {
 }
 function bo_payroll_unit_settings(string $month): array {bo_payroll_seed_period($month);$rows=bo_exec("SELECT * FROM bo_payroll_unit_period_settings WHERE payroll_month=? ORDER BY FIELD(unit_type,'store','dapur','backoffice'),unit_name",[$month])->fetchAll()?:[];$out=[];foreach($rows as $r)$out[bo_payroll_unit_key((string)$r['unit_type'],(string)$r['system_key'])]=$r;return $out;}
 function bo_payroll_employee_settings(string $month): array {bo_payroll_seed_period($month);$rows=bo_exec('SELECT * FROM bo_payroll_employee_period_settings WHERE payroll_month=?',[$month])->fetchAll()?:[];$out=[];foreach($rows as $r){if((int)($r['assignment_id']??0)>0)$out['assignment:'.(int)$r['assignment_id']]=$r;elseif((int)($r['bo_user_id']??0)>0)$out['admin:'.(int)$r['bo_user_id']]=$r;}return $out;}
-function bo_payroll_assignment_rows(): array {return bo_exec("SELECT a.id assignment_id,a.person_id,a.source_system,a.system_key,a.system_name,a.external_employee_id,a.username,a.role_key,a.role_label,a.location,a.is_active assignment_active,p.canonical_name,p.email,p.phone,p.is_active person_active,p.manually_disabled FROM bo_employee_assignments a JOIN bo_employee_people p ON p.id=a.person_id WHERE a.is_active=1 AND p.is_active=1 AND p.manually_disabled=0 AND LOWER(TRIM(COALESCE(a.role_key,''))) NOT IN ('owner','superadmin')".bo_employee_assignment_filter_sql()." ORDER BY a.source_system,a.system_name,p.canonical_name")->fetchAll()?:[];}
-function bo_payroll_admin_rows(): array {if(!bo_table_exists('bo_users'))return [];return bo_exec("SELECT u.id,u.name,u.username,u.email,u.role_key,u.is_active FROM bo_users u WHERE u.is_active=1 AND LOWER(TRIM(u.role_key))='admin'".bo_employee_admin_filter_sql()." ORDER BY u.name")->fetchAll()?:[];}
+function bo_payroll_assignment_rows(?string $month=null): array {return bo_exec("SELECT a.id assignment_id,a.person_id,a.source_system,a.system_key,a.system_name,a.external_employee_id,a.username,a.role_key,a.role_label,a.location,a.is_active assignment_active,p.canonical_name,p.email,p.phone,p.is_active person_active,p.manually_disabled FROM bo_employee_assignments a JOIN bo_employee_people p ON p.id=a.person_id WHERE a.is_active=1 AND p.is_active=1 AND p.manually_disabled=0 AND LOWER(TRIM(COALESCE(a.role_key,''))) NOT IN ('owner','superadmin')".bo_employee_assignment_filter_sql('a','p',$month)." ORDER BY a.source_system,a.system_name,p.canonical_name")->fetchAll()?:[];}
+function bo_payroll_admin_rows(?string $month=null): array {if(!bo_table_exists('bo_users'))return [];return bo_exec("SELECT u.id,u.name,u.username,u.email,u.role_key,u.is_active FROM bo_users u WHERE u.is_active=1 AND LOWER(TRIM(u.role_key))='admin'".bo_employee_admin_filter_sql('u',$month)." ORDER BY u.name")->fetchAll()?:[];}
 
 function bo_payroll_local_kpi_maps(string $month): array {
  $maps=['store'=>[],'backoffice'=>[],'errors'=>[]];
@@ -225,7 +226,7 @@ function bo_payroll_compute(string $month): array {
  $scheduleLeave=bo_payroll_schedule_leave_map($month);$items=[];$groups=[];$kpiErrors=$dapurKpi['errors'];$payrollErrors=[];
  foreach($financial['store']??[] as $sys=>$fm){$gross=(float)($fm['gross_revenue']??0);$ded=(float)($fm['non_salary_revenue_deduction']??0);if($ded>$gross+0.01)$payrollErrors[]=$sys.': pengurangan omset melebihi omset bruto; periksa input produk/kemasan.';}
 
- foreach(bo_payroll_assignment_rows() as $a){
+ foreach(bo_payroll_assignment_rows($month) as $a){
   $unitType=((string)$a['source_system']==='dapur')?'dapur':'store';$systemKey=(string)$a['system_key'];$unitKey=bo_payroll_unit_key($unitType,$systemKey);
   $us=$unitSettings[$unitKey]??['pool_percentage'=>0,'admin_percentage'=>0,'incentive_method'=>'kpi','non_salary_revenue_deduction'=>0,'daily_worker_salary'=>0,'is_active'=>1,'unit_name'=>$a['system_name']];if(empty($us['is_active']))continue;
   $es=$employeeSettings['assignment:'.(int)$a['assignment_id']]??[];if(isset($es['is_eligible'])&&(int)$es['is_eligible']!==1)continue;
@@ -240,7 +241,7 @@ function bo_payroll_compute(string $month): array {
  }
  // Back Office: basis omset dan % penggajian dipisah Adena Belitung dan Adena Bangka.
  $boSetting=$unitSettings[bo_payroll_unit_key('backoffice','backoffice')]??['pool_percentage'=>0,'bo_belitung_percentage'=>0,'bo_bangka_percentage'=>0,'admin_percentage'=>0,'incentive_method'=>'equal','daily_worker_salary'=>0,'is_active'=>1,'unit_name'=>'Back Office'];
- if(!empty($boSetting['is_active']))foreach(bo_payroll_admin_rows() as $a){
+ if(!empty($boSetting['is_active']))foreach(bo_payroll_admin_rows($month) as $a){
   $es=$employeeSettings['admin:'.(int)$a['id']]??[];if(isset($es['is_eligible'])&&(int)$es['is_eligible']!==1)continue;
   $belBase=(float)($financial['backoffice_base_belitung']??0);$bangBase=(float)($financial['backoffice_base_bangka']??0);$belPct=(float)($boSetting['bo_belitung_percentage']??0);$bangPct=(float)($boSetting['bo_bangka_percentage']??0);$rev=$belBase+$bangBase;$budget=round($belBase*$belPct/100+$bangBase*$bangPct/100,2);$adminPct=(float)($boSetting['admin_percentage']??0);$adminBudget=round($rev*$adminPct/100,2);
   $row=['source_type'=>'backoffice_user','assignment_id'=>null,'bo_user_id'=>(int)$a['id'],'employee_key'=>'admin:'.(int)$a['id'],'person_id'=>null,'employee_name'=>(string)$a['name'],'role_key'=>(string)$a['role_key'],'unit_type'=>'backoffice','system_key'=>'backoffice','unit_name'=>(string)($boSetting['unit_name']??'Back Office'),'revenue_gross'=>(float)($financial['backoffice_gross_revenue']??$rev),'revenue_non_salary_deduction'=>(float)($financial['backoffice_non_salary_revenue_deduction']??0),'revenue_base'=>$rev,'bo_belitung_base'=>$belBase,'bo_bangka_base'=>$bangBase,'bo_belitung_percentage'=>$belPct,'bo_bangka_percentage'=>$bangPct,'payroll_percentage'=>0.0,'payroll_budget'=>$budget,'admin_percentage'=>$adminPct,'admin_budget'=>$adminBudget,'daily_worker_salary'=>0.0,'incentive_method'=>'equal','pool_percentage'=>0.0,'pool_amount'=>$budget,'incentive_pool'=>0.0,'kpi_raw'=>0.0,'kpi_target'=>100.0,'kpi_score'=>0.0,'kpi_weight'=>0.0,'kpi_source'=>'Tanpa KPI · dibagi rata','attendance_days'=>0.0,'attendance_target'=>0.0,'attendance_weight'=>0.0,'attendance_incentive'=>0.0,'incentive_payout_pct'=>(float)($es['incentive_payout_pct']??100),'special_incentive'=>0.0,'special_incentive_details'=>[],'performance_incentive'=>0.0,'leave_deduction_mode'=>'auto','leave_days'=>0.0,'leave_target_workdays'=>max(0,(float)($es['leave_target_workdays']??0)),'leave_manual_deduction'=>0.0,'leave_effective_days'=>0.0,'leave_revenue'=>0.0,'eligible_revenue'=>$rev,'leave_dates'=>[],'late_early_deduction'=>bo_payroll_money($es['late_early_deduction']??0),'late_early_notes'=>(string)($es['late_early_notes']??''),'base_salary'=>bo_payroll_money($es['base_salary']??0),'overtime'=>bo_payroll_money($es['overtime']??0),'admin_share'=>bo_payroll_money($es['admin_share']??0),'bpjs_kesehatan'=>bo_payroll_money($es['bpjs_kesehatan']??0),'bpjs_ketenagakerjaan'=>bo_payroll_money($es['bpjs_ketenagakerjaan']??0),'pph21'=>bo_payroll_money($es['pph21']??0),'punishment'=>bo_payroll_money($es['punishment']??$es['deduction']??0),'kasbon'=>bo_payroll_money($es['kasbon']??0),'notes'=>(string)($es['notes']??'')];
@@ -463,7 +464,7 @@ function bo_payroll_save_run(string $month,int $userId,bool $finalize=false): in
  if($finalize)return bo_payroll_finalize_saved_run($month,$userId);
  bo_payroll_assert_editable_month($month);
  if(bo_employee_choice_ready()){
-   $unresolved=bo_employee_unresolved_conflicts();
+   $unresolved=bo_employee_unresolved_conflicts($month);
    if($unresolved){
      $names=implode(', ',array_map(static fn($p)=>(string)$p['canonical_name'],$unresolved));
      throw new RuntimeException('Ada pegawai dengan email sama di beberapa cabang belum dipilih penempatan aktifnya: '.$names.'. Buka menu Pegawai untuk menentukan satu penempatan sebelum menghitung ulang payroll.');
@@ -506,7 +507,7 @@ function bo_payroll_finalize_saved_run(string $month,int $userId): int {
   if(!$r)throw new RuntimeException('Simpan Draft dan periksa nominalnya sebelum Final & Kunci.');
   if((string)$r['status']!=='draft')throw new RuntimeException('Payroll sudah terkunci.');
   if(bo_employee_choice_ready()){
-    $conflicts=bo_employee_assignment_conflicts();
+    $conflicts=bo_employee_assignment_conflicts($month);
     foreach($conflicts as $person){
       if(!$person['resolved'])throw new RuntimeException('Pilih penempatan pegawai email ganda '.(string)$person['canonical_name'].' sebelum Final & Kunci.');
     }
@@ -541,6 +542,8 @@ function bo_payroll_finalize_saved_run(string $month,int $userId): int {
   }
   $calc=bo_payroll_saved_calc($r);
   bo_payroll_validate_final_calc($calc);
+  // Only the currently saved, fully reconciled Excel reference can be locked.
+  bo_pv_assert_all_matched($r,true);
   $sum=round(array_sum(array_map(static fn($item)=>(float)($item['take_home']??0),$r['items'])),2);
   if(abs($sum-(float)$r['total_take_home'])>0.02)throw new RuntimeException('Total THP Draft berbeda dari rincian pegawai. Verifikasi Draft sebelum dikunci.');
   bo_payroll_record_version((int)$r['id'],'before_final_lock',$userId);
