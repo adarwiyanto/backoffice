@@ -11,3 +11,6 @@ try{pf_complete_scores($nov,[1=>[1=>5,2=>90]]);throw new RuntimeException('Incom
 try{pf_validate_scores($nov,[1=>[1=>11]]);throw new RuntimeException('Invalid score accepted');}catch(DomainException $e){check_draft(true,'reject score outside maximum');}
 try{pf_category_totals($nov,['daily'=>[['net_sales'=>100]],'product_sales'=>[['product_id'=>99,'omzet'=>100]]]);throw new RuntimeException('Unknown product accepted');}catch(DomainException $e){check_draft(true,'reject unknown product');}
 $p=pf_xlsx_file($nov,'2026-11');$zip=new PharData($p);check_draft(isset($zip['xl/worksheets/sheet1.xml'],$zip['xl/worksheets/sheet2.xml']),'XLSX generator package');unset($zip);unlink($p);
+$d['rules']['kemasan']=5;$r=pf_category_totals($d,$s);check_draft($r['regular']===600.0&&$r['special']===14.0,'Kemasan special only');
+$d['rules']['kemasan']=0;$r=pf_category_totals($d,$s);check_draft($r['regular']===600.0&&$r['special']===9.0,'Kemasan zero rate');
+$matrix=pf_excel_rows($nov,'2026-11');$matrix[2][2]='8';$matrix[2][3]='7';$matrix[3][2]='90';$matrix[3][3]='80';$parsed=pf_excel_matrix($nov,'2026-11',$matrix);check_draft($parsed[1][1]===8.0&&$parsed[2][2]===80.0,'transposed template score mapping');
