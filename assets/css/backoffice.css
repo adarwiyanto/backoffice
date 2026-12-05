@@ -30,3 +30,8 @@
 /* Global Adena foundation theme: visual tokens only; no module behavior changes. */
 :root{--primary:#1266ca;--primary-2:#1057ad;--bg:#f1f5fa;--surface:#fff;--text:#20334d;--muted:#64748b;--border:#dce5ef;--radius:10px;--shadow:0 3px 12px rgba(30,64,110,.06)}
 .topbar,.profile-card{background:var(--primary)}.nav a.active{background:var(--primary);color:#fff}.content .card{border-color:var(--border)}.content th{background:#eaf2fb;color:#29476a}.content .metric:nth-child(6n+1){background:#eaf4ff}.content .metric:nth-child(6n+2){background:#eaf8f0}.content .metric:nth-child(6n+3){background:#fff4e3}.content .metric:nth-child(6n+4){background:#f1edff}.content .metric:nth-child(6n+5){background:#e7f8fa}.content .metric:nth-child(6n+6){background:#fff0f3}.content .btn:not(.primary):not(.ghost){border-color:#c8d9ec;color:#20558b}.content .btn:disabled{opacity:.45;cursor:not-allowed}.dialog-head,.integration-modal-head{background:#eaf2fb;border-radius:8px;padding:12px}.table-wrap tfoot{background:#eaf2fb}.content .page-title h1{color:#193a60}.content .table-wrap{max-width:100%}
+
+/* Canonical number inputs remain in their forms; visible editor handles locale. */
+input.bo-numeric-native { display:none !important; }
+input.bo-numeric-editor { font-variant-numeric:tabular-nums; text-align:right; }
+.salary-bulk-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin:12px 0; }

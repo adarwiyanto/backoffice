@@ -6,7 +6,7 @@ function pf_catalog_categories(array $catalog): array {
         $name=trim((string)($row['category']??''));
         if($name==='')continue;
         $key=strtolower($name);
-        if(!isset($groups[$key]))$groups[$key]=['name'=>$name,'count'=>0,'excluded'=>$key==='kemasan'];
+        if(!isset($groups[$key]))$groups[$key]=['name'=>$name,'count'=>0,'excluded'=>false];
         $groups[$key]['count']++;
     }
     uasort($groups,fn($a,$b)=>strnatcasecmp($a['name'],$b['name']));

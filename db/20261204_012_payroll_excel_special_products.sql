@@ -53,10 +53,8 @@ INSERT IGNORE INTO bo_payroll_product_rules
 (unit_type,system_key,product_name,mode,incentive_percentage,is_active,created_at)
 SELECT 'store',system_key,'Jajanan','special',1,1,NOW()
 FROM bo_payroll_unit_settings WHERE unit_type='store' AND (system_key='adena' OR LOWER(unit_name) LIKE '%belitung%');
-INSERT IGNORE INTO bo_payroll_product_rules
-(unit_type,system_key,product_name,mode,incentive_percentage,is_active,created_at)
-SELECT 'store',system_key,'Kemasan','exclude',0,1,NOW()
-FROM bo_payroll_unit_settings WHERE unit_type='store' AND (system_key='adena' OR LOWER(unit_name) LIKE '%belitung%');
+-- No category-specific exclusion is seeded.
+
 
 INSERT IGNORE INTO bo_schema_migrations(migration,applied_at)
 VALUES('20261204_payroll_excel_special_products',NOW());
