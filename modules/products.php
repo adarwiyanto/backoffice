@@ -1,1 +1,25 @@
-<div class="page-title"><div><h1><?=ucfirst('products')?></h1><div class="muted">Modul ini sudah disiapkan sebagai kerangka read-only PATCH 1. Aksi edit/posting/approve belum diaktifkan.</div></div></div><div class="card"><p>Halaman products siap dikembangkan pada patch berikutnya setelah koneksi API stabil.</p></div>
+<?php
+require_once __DIR__.'/../core/ProductCatalog.php';
+$canSync=in_array(strtolower(bo_user()['role_key']??''),['owner','admin'],true);
+$_SESSION['pc_csrf']??=bin2hex(random_bytes(24));$messages=[];
+try {pc_schema();}catch(Throwable $e){error_log($e->getMessage());echo '<div class="alert danger">Tabel katalog tidak tersedia. Periksa izin database.</div>';return;}
+if($_SERVER['REQUEST_METHOD']==='POST'){
+ if(!$canSync||!hash_equals($_SESSION['pc_csrf'],(string)($_POST['csrf']??''))){http_response_code(403);return;}
+ $b=$_POST['branch']??'';foreach($b==='all'?['belitung','bangka']:[$b] as $branch){try{$n=pc_sync($branch);$messages[]=$branch.': '.$n.' produk tersinkron.';}catch(Throwable $e){$messages[]=$branch.': '.($e instanceof DomainException?$e->getMessage():'Sinkronisasi gagal; data sebelumnya aman.');}}
+ $_SESSION['pc_flash']=$messages;header('Location: ?p=products',true,303);exit;
+}
+$messages=$_SESSION['pc_flash']??[];unset($_SESSION['pc_flash']);$branch=(string)($_GET['branch']??'');$q=trim((string)($_GET['q']??''));$category=trim((string)($_GET['category']??''));$status=(string)($_GET['status']??'');
+$states=bo_exec('SELECT * FROM bo_product_sync_state')->fetchAll();$state=array_column($states,null,'branch');$where=['1=1'];$params=[];
+if(in_array($branch,['belitung','bangka'],true)){$where[]='branch=?';$params[]=$branch;}
+if($q!==''){$where[]='(name LIKE ? OR sku LIKE ? OR barcode LIKE ?)';array_push($params,'%'.$q.'%','%'.$q.'%','%'.$q.'%');}
+if($category!==''){$where[]='category=?';$params[]=$category;}
+if($status==='active')$where[]='available=1 AND (source_active=1 OR source_active IS NULL)';if($status==='inactive')$where[]='available=1 AND source_active=0';if($status==='missing')$where[]='available=0';
+$sql=implode(' AND ',$where);$total=(int)bo_exec('SELECT COUNT(*) FROM bo_product_catalog WHERE '.$sql,$params)->fetchColumn();$page=max(1,min((int)ceil($total/100)?:1,(int)($_GET['page']??1)));$rows=bo_exec('SELECT * FROM bo_product_catalog WHERE '.$sql.' ORDER BY name,branch,external_id LIMIT 100 OFFSET '.(($page-1)*100),$params)->fetchAll();
+?>
+<div class="page-title"><div><h1>Master Produk</h1><div class="muted">Katalog terpusat · hanya baca dari toko</div></div></div>
+<?php foreach($messages as $m):?><div class="alert"><?=e($m)?></div><?php endforeach;?>
+<div class="grid-2"><?php foreach(['belitung','bangka'] as $b):?><div class="card metric"><div class="label"><?=e(pc_targets()[$b]['name'])?></div><div class="value"><?=e($state[$b]['item_count']??'—')?></div><div class="sub">Sinkron terakhir: <?=e($state[$b]['synced_at']??'Belum pernah')?></div></div><?php endforeach;?></div>
+<?php if($canSync):?><form method="post" class="filters section"><input type="hidden" name="csrf" value="<?=e($_SESSION['pc_csrf'])?>"><button class="btn primary" name="branch" value="all">Sinkronkan Semua</button><button class="btn" name="branch" value="belitung">Sinkron Belitung</button><button class="btn" name="branch" value="bangka">Sinkron Pangkal Pinang</button></form><?php endif;?>
+<form method="get" class="filters"><input type="hidden" name="p" value="products"><div><label>Pencarian</label><input name="q" value="<?=e($q)?>"></div><div><label>Cabang</label><select name="branch"><option value="">Semua</option><?php foreach(['belitung','bangka'] as $b):?><option value="<?=$b?>" <?=$branch===$b?'selected':''?>><?=e(pc_targets()[$b]['name'])?></option><?php endforeach;?></select></div><div><label>Kategori</label><select name="category"><option value="">Semua</option><?php foreach(bo_exec('SELECT DISTINCT category FROM bo_product_catalog ORDER BY category')->fetchAll() as $c):?><option <?=$category===$c['category']?'selected':''?>><?=e($c['category'])?></option><?php endforeach;?></select></div><div><label>Status</label><select name="status"><?php foreach([''=>'Semua','active'=>'Tersedia','inactive'=>'Nonaktif','missing'=>'Tidak tersedia'] as $k=>$v):?><option value="<?=$k?>" <?=$status===$k?'selected':''?>><?=$v?></option><?php endforeach;?></select></div><button class="btn primary">Tampilkan</button></form>
+<div class="table-wrap"><table><thead><tr><th>ID</th><th>Produk</th><th>Kategori</th><th>Harga</th><th>SKU / Barcode</th><th>Cabang</th><th>Status</th></tr></thead><tbody><?php foreach($rows as $r):?><tr><td><?=e($r['external_id'])?></td><td><?=e($r['name'])?></td><td><?=e($r['category'])?></td><td><?=money_id($r['price'])?></td><td><?=e($r['sku'].' / '.$r['barcode'])?></td><td><span class="badge"><?=e(pc_targets()[$r['branch']]['name'])?></span></td><td><?=!$r['available']?'Tidak tersedia':($r['source_active']===null?'Tersedia (status aktif tidak ada)':($r['source_active']?'Aktif':'Nonaktif'))?></td></tr><?php endforeach;?></tbody></table></div>
+<p><?=e($total)?> produk · halaman <?=$page?> <?php foreach([$page-1=>'Sebelumnya',$page+1=>'Berikutnya'] as $n=>$label):if($n<1||$n>ceil($total/100))continue;?><a class="btn" href="?<?=e(http_build_query(array_merge($_GET,['p'=>'products','page'=>$n])))?>"><?=$label?></a><?php endforeach;?></p>

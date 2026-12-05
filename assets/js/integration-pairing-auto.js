@@ -12,6 +12,7 @@
     var body = new URLSearchParams();
     body.set('action', 'auto_check_pairing');
     body.set('id', id);
+    body.set('csrf', window.boIntegrationCsrf || '');
     return fetch('?p=integration', {
       method: 'POST',
       credentials: 'same-origin',

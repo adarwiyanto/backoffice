@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__.'/core/Auth.php';bo_require_login();
+if(!in_array(strtolower(bo_user()['role_key']??''),['owner','admin'],true)){http_response_code(403);exit('Akses arsip ditolak.');}
 require_once __DIR__.'/core/ApiClient.php';
 require_once __DIR__.'/core/Payroll.php';
 require_once __DIR__.'/core/Company.php';
