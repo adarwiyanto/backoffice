@@ -1,0 +1,2 @@
+<?php
+function pf_form(string $action,int $version):void {global $month;echo '<form method="post"'.($action==='save_components'?' id="monthly-salary-form"':'').'><input type="hidden" name="rule_month" value="'.e($month).'"><input type="hidden" name="unit_key" value="belitung"><input type="hidden" name="csrf" value="'.e($_SESSION['pf_csrf']).'"><input type="hidden" name="version" value="'.$version.'"><input type="hidden" name="pf_action" value="'.e($action).'">';}
