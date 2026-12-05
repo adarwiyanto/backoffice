@@ -35,3 +35,6 @@
 input.bo-numeric-native { display:none !important; }
 input.bo-numeric-editor { font-variant-numeric:tabular-nums; text-align:right; }
 .salary-bulk-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin:12px 0; }
+
+/* Consistent outline navigation */
+.nav .mi{flex:0 0 24px;color:inherit}.nav .mi svg{width:21px;height:21px}.nav a.active{background:#087bc9;border-color:#087bc9;color:white}.nav .group-label{color:#0869aa;font-weight:750}.nav details.nav-sub>summary:after{content:'';width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);margin-left:auto}.nav details.nav-sub[open]>summary:after{transform:rotate(45deg)}

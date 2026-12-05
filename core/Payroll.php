@@ -47,19 +47,19 @@ function bo_payroll_attendance_map(string $month,string $scope='dapur'): array {
  return $out;
 }
 
-function bo_payroll_schedule_leave_map(string $month): array {
+function bo_payroll_schedule_leave_map(string $month,bool $explicitLeave=false): array {
  $out=['schedule'=>[],'leave_periods'=>[],'effective_dates'=>[],'missing_schedule_dates'=>[]];
- if(!bo_table_exists('bo_employee_schedule_days')||!bo_table_exists('bo_employee_leave_periods'))return $out;
+ if(!bo_table_exists('bo_employee_schedule_days')||!bo_table_exists('bo_employee_leave_periods')){if($explicitLeave)throw new DomainException('Tabel jadwal/cuti belum tersedia.');return $out;}
  foreach(bo_exec('SELECT employee_key,work_date,final_status FROM bo_employee_schedule_days WHERE schedule_month=?',[$month])->fetchAll()?:[] as $r){
   $out['schedule'][(string)$r['employee_key']][(string)$r['work_date']]=(string)$r['final_status'];
  }
- $periods=bo_exec('SELECT id,employee_key,start_date,end_date,notes FROM bo_employee_leave_periods WHERE leave_month=? ORDER BY employee_key,start_date',[$month])->fetchAll()?:[];
+ $periods=bo_exec('SELECT id,employee_key,start_date,end_date,notes FROM bo_employee_leave_periods WHERE start_date<=? AND end_date>=? ORDER BY employee_key,start_date',[date('Y-m-t',strtotime($month.'-01')),$month.'-01'])->fetchAll()?:[];
  foreach($periods as $r){
   $key=(string)$r['employee_key'];$out['leave_periods'][$key][]=$r;
   $start=max($month.'-01',(string)$r['start_date']);$last=date('Y-m-t',strtotime($month.'-01'));$end=min($last,(string)$r['end_date']);
   if($end<$start)continue;
   for($d=$start;$d<=$end;$d=date('Y-m-d',strtotime($d.' +1 day'))){
-   if(!array_key_exists($d,$out['schedule'][$key]??[])){$out['missing_schedule_dates'][$key][$d]=true;continue;}
+   if(!array_key_exists($d,$out['schedule'][$key]??[])){$out['missing_schedule_dates'][$key][$d]=true;if($explicitLeave)$out['effective_dates'][$key][$d]=true;continue;}
    if(($out['schedule'][$key][$d]??'')==='work')$out['effective_dates'][$key][$d]=true;
   }
  }

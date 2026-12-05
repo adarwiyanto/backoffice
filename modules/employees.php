@@ -4,7 +4,7 @@ require_once __DIR__.'/../core/payroll/EmployeeSalary.php';
 
 function bo_employees_redirect(string $message,string $type='success',?string $month=null): void {
   $query=[
-    'p'=>'employees',
+    'p'=>'employees','section'=>($_GET['section']??'master'),
     'source'=>(string)($_GET['source'] ?? $_POST['source'] ?? 'all'),
     'status'=>(string)($_GET['status'] ?? $_POST['status'] ?? 'active'),
     'month'=>$month ?: (string)($_GET['month'] ?? $_POST['month'] ?? date('Y-m')),
@@ -23,7 +23,7 @@ function bo_emp_check_csrf(): void {
   if($v===''||empty($_SESSION['bo_emp_csrf'])||!hash_equals((string)$_SESSION['bo_emp_csrf'],$v))throw new RuntimeException('Sesi formulir tidak valid; muat ulang halaman.');
 }
 function bo_emp_valid_month(string $m): bool {return (bool)preg_match('/^\d{4}-(0[1-9]|1[0-2])$/',$m);}
-function bo_emp_valid_date_in_month(string $d,string $m): bool {return preg_match('/^\d{4}-\d{2}-\d{2}$/',$d)&&str_starts_with($d,$m.'-')&&$d>=($m.'-01')&&$d<=date('Y-m-t',strtotime($m.'-01'));}
+function bo_emp_valid_date_in_month(string $d,string $m): bool {return bo_emp_valid_month($m)&&preg_match('/^\d{4}-\d{2}-\d{2}$/',$d)&&checkdate((int)substr($d,5,2),(int)substr($d,8,2),(int)substr($d,0,4))&&str_starts_with($d,$m.'-')&&$d>=($m.'-01')&&$d<=date('Y-m-t',strtotime($m.'-01'));}
 function bo_emp_schedule_ready(): bool {return function_exists('bo_table_exists')&&bo_table_exists('bo_employee_schedule_days')&&bo_table_exists('bo_employee_leave_periods');}
 function bo_emp_schedule_people(?string $month=null): array {
   $out=[];
@@ -95,8 +95,8 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
       bo_exec('UPDATE bo_employee_people SET manually_disabled=?,updated_at=NOW() WHERE id=?',[$disabled,$id]);
       bo_employees_redirect(($disabled?'Pegawai dinonaktifkan dan dikeluarkan dari perhitungan.':'Pegawai diaktifkan kembali.'),'success',$month);
     }
-    if(in_array($action,['save_schedule','add_leave','delete_leave'],true)&&!bo_emp_schedule_ready())throw new RuntimeException('Import db/20261005_010_schedule_leave_eligibility.sql terlebih dahulu.');
-    if(in_array($action,['save_schedule','add_leave','delete_leave'],true) && bo_table_exists('bo_payroll_runs')){
+    if(in_array($action,['save_schedule','add_leave','edit_leave','delete_leave'],true)&&!bo_emp_schedule_ready())throw new RuntimeException('Import db/20261005_010_schedule_leave_eligibility.sql terlebih dahulu.');
+    if(in_array($action,['save_schedule','add_leave','edit_leave','delete_leave'],true) && bo_table_exists('bo_payroll_runs')){
       $locked=bo_exec("SELECT id FROM bo_payroll_runs WHERE payroll_month=? AND status IN ('final','paid') LIMIT 1",[$month])->fetch();
       if($locked)throw new RuntimeException('Jadwal/cuti '.$month.' sudah Final/Paid dan terkunci.');
     }
@@ -107,13 +107,27 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
       for($d=$first;$d<=$last;$d=date('Y-m-d',strtotime($d.' +1 day'))){$st=(string)($statuses[$d]??'work');if(!in_array($st,['work','off'],true))$st='work';$note=trim((string)($notes[$d]??''));bo_exec("INSERT INTO bo_employee_schedule_days(schedule_month,employee_key,work_date,planned_status,final_status,notes,created_by,updated_by,created_at) VALUES(?,?,?,?,?,?,?,?,NOW()) ON DUPLICATE KEY UPDATE final_status=VALUES(final_status),notes=VALUES(notes),updated_by=VALUES(updated_by),updated_at=NOW()",[$month,$key,$d,$st,$st,$note!==''?$note:null,$uid,$uid]);}
       bo_db()->commit();bo_employees_redirect('Jadwal final bulan '.$month.' disimpan. Jadwal awal tetap tersimpan sebagai rencana.','success',$month);
     }
-    if($action==='add_leave'){
-      $key=trim((string)($_POST['employee_key']??''));$start=trim((string)($_POST['start_date']??''));$end=trim((string)($_POST['end_date']??''));if(!preg_match('/^(assignment|admin):\d+$/',$key)||!bo_emp_valid_date_in_month($start,$month)||!bo_emp_valid_date_in_month($end,$month)||$end<$start)throw new RuntimeException('Rentang tanggal cuti tidak valid atau berada di luar periode payroll.');
-      bo_exec('INSERT INTO bo_employee_leave_periods(leave_month,employee_key,start_date,end_date,notes,created_by,updated_by,created_at) VALUES(?,?,?,?,?,?,?,NOW())',[$month,$key,$start,$end,trim((string)($_POST['leave_notes']??''))?:null,$uid,$uid]);
-      bo_employees_redirect('Periode cuti ditambahkan. Hari yang jadwal finalnya Libur tidak akan dihitung sebagai cuti efektif.','success',$month);
-    }
-    if($action==='delete_leave'){
-      $id=(int)($_POST['leave_id']??0);bo_exec('DELETE FROM bo_employee_leave_periods WHERE id=? AND leave_month=?',[$id,$month]);bo_employees_redirect('Periode cuti dihapus.','success',$month);
+    if(in_array($action,['add_leave','edit_leave','delete_leave'],true)){
+      if(!$canWrite)throw new RuntimeException('Akses ditolak.');
+      require_once __DIR__.'/../core/payroll/MonthlyDraft.php';
+      $db=bo_db();$db->beginTransaction();
+      $old=null;$id=(int)($_POST['leave_id']??0);
+      if($action!=='add_leave'){$old=bo_exec('SELECT * FROM bo_employee_leave_periods WHERE id=? FOR UPDATE',[$id])->fetch();if(!$old)throw new RuntimeException('Cuti tidak ditemukan.');}
+      $check=function($start,$end){for($m=substr($start,0,7);$m<=substr($end,0,7);$m=date('Y-m',strtotime($m.'-01 +1 month'))){if(pf_locked($m))throw new RuntimeException('Periode '.$m.' terkunci.');}};
+      if($old)$check($old['start_date'],$old['end_date']);
+      if($action==='delete_leave'){bo_exec('DELETE FROM bo_employee_leave_periods WHERE id=?',[$id]);}
+      else{
+       $key=trim((string)($_POST['employee_key']??''));$start=(string)($_POST['start_date']??'');$end=(string)($_POST['end_date']??'');
+       if(!in_array($key,array_column(bo_emp_schedule_people($month),'employee_key'),true))throw new RuntimeException('Pegawai tidak valid.');
+       foreach([$start,$end] as $date)if(!bo_emp_valid_date_in_month($date,substr($date,0,7)))throw new RuntimeException('Tanggal tidak valid.');
+       if($end<$start||strtotime($end)-strtotime($start)>366*86400)throw new RuntimeException('Rentang cuti tidak valid (maksimal satu tahun).');
+       $check($start,$end);$type=$_POST['leave_type']??'Cuti';if(!in_array($type,['Cuti','Sakit','Izin','Alpa'],true))throw new RuntimeException('Jenis tidak valid.');
+       $note='['.$type.'] '.trim((string)($_POST['leave_notes']??''));
+       if(strlen($note)>255)throw new RuntimeException('Catatan terlalu panjang.');
+       if($old)bo_exec('UPDATE bo_employee_leave_periods SET leave_month=?,employee_key=?,start_date=?,end_date=?,notes=?,updated_by=?,updated_at=NOW() WHERE id=?',[substr($start,0,7),$key,$start,$end,$note,$uid,$id]);
+       else bo_exec('INSERT INTO bo_employee_leave_periods(leave_month,employee_key,start_date,end_date,notes,created_by,updated_by,created_at) VALUES(?,?,?,?,?,?,?,NOW())',[substr($start,0,7),$key,$start,$end,$note,$uid,$uid]);
+      }
+      $db->commit();bo_employees_redirect('Data ketidakhadiran berhasil disimpan.','success',$month);
     }
     bo_employees_redirect('Aksi pegawai tidak dikenali.','error',$month);
   } catch(Throwable $e){
@@ -126,6 +140,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
 $msg=trim((string)($_GET['sync_notice']??''));
 $err=(($_GET['sync_type']??'')==='error')?$msg:'';
 if($err!=='') $msg='';
+if(($_GET['section']??'')==='leave'){require __DIR__.'/employee_leave.php';return;}
 $src=(string)($_GET['source'] ?? 'all');
 $status=(string)($_GET['status'] ?? 'active');
 if(!in_array($src,['all','adena','dapur'],true)) $src='all';

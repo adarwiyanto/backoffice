@@ -20,7 +20,7 @@ function pf_sources(string $month): array {
  $read('salaries',function(){pf_salary_schema();return pf_salary_map();});
  if(isset($out['people'],$out['assignments']))$out['people']=array_values(array_filter($out['people'],fn($p)=>isset($out['assignments'][(string)$p['employee_id']])));
  $read('attendance',fn()=>bo_payroll_attendance_map($month,'store'));
- $read('leave',fn()=>bo_payroll_schedule_leave_map($month));
+ $read('leave',fn()=>bo_payroll_schedule_leave_map($month,true));
  if(isset($out['omset'],$out['finance'])&&abs($out['omset']-$out['finance'])>.01)$out['errors']['reconciliation']='Omset Dashboard dan Keuangan berbeda.';
  if(isset($out['daily'])){$out['product_sales']=$out['daily']['products']??[];$out['daily']=$out['daily']['rows'];}
  if(isset($out['omset'],$out['daily'])&&abs($out['omset']-array_sum(array_column($out['daily'],'net_sales')))>.01)$out['errors']['daily_reconciliation']='Jumlah omset harian berbeda dari Dashboard.';
