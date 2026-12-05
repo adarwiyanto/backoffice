@@ -1,0 +1,13 @@
+<?php
+if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
+require_once __DIR__.'/../core/payroll/MonthlyDraft.php';require_once __DIR__.'/../core/payroll/KpiExcel.php';
+function check_draft($condition,$name){if(!$condition)throw new RuntimeException($name);echo "PASS: $name\n";}
+$d=['people'=>[1=>['employee_id'=>1,'name'=>'A'],2=>['employee_id'=>2,'name'=>'B']],'excluded'=>[],'catalog'=>[10=>'Sepiak',20=>'Kemasan',30=>'Reguler'],'rules'=>['sepiak'=>3],'master'=>[['id'=>1,'kpi_name'=>'A','weight'=>40,'max_score'=>10],['id'=>2,'kpi_name'=>'B','weight'=>60,'max_score'=>100]],'scores'=>[1=>[1=>8,2=>90]]];
+$s=['daily'=>[['net_sales'=>1000]],'product_sales'=>[['product_id'=>10,'omzet'=>300],['product_id'=>20,'omzet'=>100],['product_id'=>30,'omzet'=>600]]];$r=pf_category_totals($d,$s);check_draft($r['regular']===600.0&&$r['special']===9.0,'net category and Kemasan exclusion');
+$nov=$d;$dec=$d;$dec['rules']['sepiak']=4;$dec['excluded'][1]=$dec['people'][1];unset($dec['people'][1],$dec['scores'][1]);pf_sync_people($dec,['people'=>[['employee_id'=>1,'name'=>'A'],['employee_id'=>2,'name'=>'B'],['employee_id'=>3,'name'=>'C']]]);check_draft(!isset($dec['people'][1])&&isset($dec['people'][3])&&isset($nov['people'][1])&&$nov['rules']['sepiak']===3,'period copies and persistent employee exclusion');
+check_draft(pf_score($nov,1)===86.0&&pf_score($nov,2)===null,'KPI weighted score and missing value');
+check_draft(pf_template_signature($nov,'2026-11')!==pf_template_signature($nov,'2026-12'),'period-specific template');
+try{pf_complete_scores($nov,[1=>[1=>5,2=>90]]);throw new RuntimeException('Incomplete rows accepted');}catch(DomainException $e){check_draft(true,'reject incomplete upload');}
+try{pf_validate_scores($nov,[1=>[1=>11]]);throw new RuntimeException('Invalid score accepted');}catch(DomainException $e){check_draft(true,'reject score outside maximum');}
+try{pf_category_totals($nov,['daily'=>[['net_sales'=>100]],'product_sales'=>[['product_id'=>99,'omzet'=>100]]]);throw new RuntimeException('Unknown product accepted');}catch(DomainException $e){check_draft(true,'reject unknown product');}
+$p=pf_xlsx_file($nov,'2026-11');$zip=new PharData($p);check_draft(isset($zip['xl/worksheets/sheet1.xml'],$zip['xl/worksheets/sheet2.xml']),'XLSX generator package');unset($zip);unlink($p);

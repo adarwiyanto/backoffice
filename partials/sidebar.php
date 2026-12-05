@@ -13,12 +13,10 @@
 <details class="nav-sub" <?=($_GET['p']??'')==='kpi'?'open':''?>><summary><span class="mi">◎</span><span class="label">KPI Pegawai</span></summary>
 <a class="<?=($_GET['p']??'')==='kpi'&&$kpiSection==='overview'?'active':''?>" href="?p=kpi&section=overview"><span class="mi">↳</span><span class="label">Ringkasan KPI</span></a>
 <a class="<?=($_GET['p']??'')==='kpi'&&$kpiSection==='store_master'?'active':''?>" href="?p=kpi&section=store_master"><span class="mi">↳</span><span class="label">Toko · Master KPI</span></a>
-<a class="<?=($_GET['p']??'')==='kpi'&&$kpiSection==='store_input'?'active':''?>" href="?p=kpi&section=store_input"><span class="mi">↳</span><span class="label">Toko · Input KPI</span></a>
-<a class="<?=($_GET['p']??'')==='kpi'&&$kpiSection==='store_recap'?'active':''?>" href="?p=kpi&section=store_recap"><span class="mi">↳</span><span class="label">Toko · Rekap KPI</span></a>
+<a class="<?=($_GET['p']??'')==='kpi'&&$kpiSection==='store_recap'?'active':''?>" href="?p=kpi&section=store_recap"><span class="mi">↳</span><span class="label">Toko · Arsip KPI</span></a>
 <a class="<?=($_GET['p']??'')==='kpi'&&$kpiSection==='dapur'?'active':''?>" href="?p=kpi&section=dapur"><span class="mi">↳</span><span class="label">Dapur · Sinkron KPI</span></a>
 <a class="<?=($_GET['p']??'')==='kpi'&&$kpiSection==='backoffice_master'?'active':''?>" href="?p=kpi&section=backoffice_master"><span class="mi">↳</span><span class="label">Back Office · Master KPI</span></a>
-<a class="<?=($_GET['p']??'')==='kpi'&&$kpiSection==='backoffice_input'?'active':''?>" href="?p=kpi&section=backoffice_input"><span class="mi">↳</span><span class="label">Back Office · Input KPI</span></a>
-<a class="<?=($_GET['p']??'')==='kpi'&&$kpiSection==='backoffice_recap'?'active':''?>" href="?p=kpi&section=backoffice_recap"><span class="mi">↳</span><span class="label">Back Office · Rekap KPI</span></a>
+<a class="<?=($_GET['p']??'')==='kpi'&&$kpiSection==='backoffice_recap'?'active':''?>" href="?p=kpi&section=backoffice_recap"><span class="mi">↳</span><span class="label">Back Office · Arsip KPI</span></a>
 </details>
 <div class="group-label">Keuangan</div>
 <details class="nav-sub" <?=($_GET['p']??'')==='finance'?'open':''?>><summary><span class="mi">◫</span><span class="label">Keuangan</span></summary>
