@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__.'/../ProductCatalog.php';
 require_once __DIR__.'/../Payroll.php';
+require_once __DIR__.'/EmployeeSalary.php';
 function pf_sources(string $month): array {
  $out=['errors'=>[],'month'=>$month];$conn=null;
  $read=function(string $key,callable $fn)use(&$out){try{$out[$key]=$fn();}catch(Throwable $e){error_log('Payroll foundation '.$key.': '.$e->getMessage());$out['errors'][$key]=$e instanceof DomainException?$e->getMessage():'Data belum tersedia; periksa log server.';}};
@@ -14,8 +15,10 @@ function pf_sources(string $month): array {
   $read('daily',function()use($conn,$month){$d=pc_api($conn,'payroll_daily',['month'=>$month])['data'];if(($d['month']??null)!==$month||!is_array($d['products']??null)||count($d['rows']??[])!==(int)date('t',strtotime($month.'-01')))throw new DomainException('Omset harian belum lengkap.');return $d;});
   if(isset($_GET['transactions']))$read('transactions',function()use($conn,$month){$offset=max(0,(int)($_GET['offset']??0));$d=pc_api($conn,'sales_list',['start_date'=>$month.'-01','end_date'=>date('Y-m-t',strtotime($month.'-01')),'paged'=>1,'limit'=>100,'offset'=>$offset])['data'];if(!isset($d['pagination']))throw new DomainException('API transaksi belum mendukung pagination.');return $d;});
   $read('people',function()use($conn){$r=pc_api($conn,'employees');if(count($r['data'])!==(int)($r['count']??-1))throw new DomainException('Jumlah pegawai API tidak cocok.');return array_values(array_filter($r['data'],fn($p)=>(int)($p['is_active']??1)===1&&!in_array(strtolower($p['role_key']??''),['owner','superadmin'],true)));});
-  $read('assignments',function()use($conn,$month){$a=[];foreach(bo_exec('SELECT id assignment_id,person_id,external_employee_id FROM bo_employee_assignments WHERE system_key=?',[$conn['system_key']])->fetchAll() as $r)$a[(string)$r['external_employee_id']]=$r;return $a;});
+  $read('assignments',function()use($conn,$month){$a=[];foreach(bo_exec("SELECT a.id assignment_id,a.person_id,a.external_employee_id FROM bo_employee_assignments a JOIN bo_employee_people p ON p.id=a.person_id WHERE a.system_key=? AND a.is_active=1 AND p.is_active=1 AND p.manually_disabled=0".bo_employee_assignment_filter_sql('a','p',$month),[$conn['system_key']])->fetchAll() as $r)$a[(string)$r['external_employee_id']]=$r;return $a;});
  }
+ $read('salaries',function(){pf_salary_schema();return pf_salary_map();});
+ if(isset($out['people'],$out['assignments']))$out['people']=array_values(array_filter($out['people'],fn($p)=>isset($out['assignments'][(string)$p['employee_id']])));
  $read('attendance',fn()=>bo_payroll_attendance_map($month,'store'));
  $read('leave',fn()=>bo_payroll_schedule_leave_map($month));
  if(isset($out['omset'],$out['finance'])&&abs($out['omset']-$out['finance'])>.01)$out['errors']['reconciliation']='Omset Dashboard dan Keuangan berbeda.';
