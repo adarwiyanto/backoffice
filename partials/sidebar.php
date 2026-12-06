@@ -1,5 +1,5 @@
 <?php $u=bo_user(); $kpiSection=$_GET['section']??'overview'; $finView=$_GET['view']??''; ?>
-<aside class="sidebar" id="sidebar"><div class="sb-top"><div class="profile-card"><div class="avatar">BO</div><div class="p-text"><div class="p-title">Back Office</div><div class="p-sub"><?=e($u['role_key']??'viewer')?></div></div></div></div><nav class="nav">
+<aside class="sidebar" id="sidebar"><div class="sb-top"><div class="profile-card"><div class="avatar adena-brand"><img src="assets/img/adena-icon.png" alt="Adena"></div><div class="p-text"><div class="p-title">Back Office</div><div class="p-sub"><?=e($u['role_key']??'viewer')?></div></div></div></div><nav class="nav">
 <div class="group-label">Utama</div>
 <a class="<?=active_page('dashboard')?>" href="?p=dashboard"><span class="mi" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10l9-7 9 7v11h-6v-7H9v7H3z"/></svg></span><span class="label">Dashboard</span></a>
 <a class="<?=active_page('products')?>" href="?p=products"><span class="mi" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7l9-4 9 4v13H3z M3 7l9 5 9-5 M12 12v8"/></svg></span><span class="label">Master Produk</span></a>

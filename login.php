@@ -7,12 +7,12 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
   $err='Username/password salah atau user nonaktif.';
 }
 ?>
-<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="id"><head><link rel="icon" href="assets/img/adena.ico?v=1" sizes="any"><link rel="apple-touch-icon" href="assets/img/adena-icon.png"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Login Back Office</title><link rel="stylesheet" href="assets/css/backoffice.css">
 <style>
 .remember-row{display:flex;align-items:flex-start;gap:9px;margin:12px 0 6px}.remember-row input{width:auto;margin-top:3px}
 .remember-warning{display:none;margin:8px 0 14px;padding:10px 12px;border:1px solid #f59e0b;border-radius:8px;background:rgba(245,158,11,.12);color:#92400e;font-size:.85rem;line-height:1.4}.remember-warning.show{display:block}
-</style></head><body class="login-body"><div class="login-card"><div class="brand-mark">A</div><h2>Adena Back Office</h2>
+</style></head><body class="login-body"><div class="login-card"><div class="brand-mark adena-brand"><img src="assets/img/adena-icon.png" alt="Adena"></div><h2>Adena Back Office</h2>
 <p class="muted">Pusat kontrol toko dan dapur.</p><?php if($err): ?><div class="alert danger"><?=e($err)?></div><?php endif; ?>
 <form method="post"><label>Username</label><input name="username" autocomplete="username" required autofocus>
 <label>Password</label><input name="password" type="password" autocomplete="current-password" required>

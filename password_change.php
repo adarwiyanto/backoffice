@@ -14,9 +14,9 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
   }
 }
 ?>
-<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="id"><head><link rel="icon" href="assets/img/adena.ico?v=1" sizes="any"><link rel="apple-touch-icon" href="assets/img/adena-icon.png"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ganti Password</title><link rel="stylesheet" href="assets/css/backoffice.css"></head>
-<body class="login-body"><div class="login-card"><div class="brand-mark">A</div><h2>Ganti Password Awal</h2>
+<body class="login-body"><div class="login-card"><div class="brand-mark adena-brand"><img src="assets/img/adena-icon.png" alt="Adena"></div><h2>Ganti Password Awal</h2>
 <p class="muted">Password awal hanya untuk masuk pertama kali. Buat password sendiri sebelum lanjut.</p>
 <?php if($err): ?><div class="alert danger"><?=e($err)?></div><?php endif; ?>
 <form method="post"><label>Password Baru</label><input name="password" type="password" autocomplete="new-password" required autofocus>
