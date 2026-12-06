@@ -38,3 +38,5 @@ input.bo-numeric-editor { font-variant-numeric:tabular-nums; text-align:right; }
 
 /* Consistent outline navigation */
 .nav .mi{flex:0 0 24px;color:inherit}.nav .mi svg{width:21px;height:21px}.nav a.active{background:#087bc9;border-color:#087bc9;color:white}.nav .group-label{color:#0869aa;font-weight:750}.nav details.nav-sub>summary:after{content:'';width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);margin-left:auto}.nav details.nav-sub[open]>summary:after{transform:rotate(45deg)}
+
+.adena-brand{background:#fff!important;overflow:hidden}.adena-brand img{width:100%;height:100%;object-fit:contain}.pf-slip-actions{margin-top:12px}.pf-slip-actions label{display:inline-flex;align-items:center;gap:6px;margin:4px 12px 4px 0}.pf-slip-actions input{width:auto}

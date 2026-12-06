@@ -8,7 +8,7 @@ function pb_apply(string $month,array $s,array $post):void {
  if(($post['rule_month']??null)!==$month||($post['unit_key']??null)!=='bangka')throw new DomainException('Periode atau cabang berbeda.');
  $db=bo_db();$db->beginTransaction();try{$r=pb_read($month,true);$action=$post['pf_action']??'';if((int)($post['version']??-2)!==($r['version']??-1))throw new DomainException('Draft berubah.');
  if(pf_table_exists('bo_pay_unit_state')&&bo_exec("SELECT 1 FROM bo_pay_unit_state WHERE payroll_month=? AND unit_key='bangka' AND (locked=1 OR paid=1)",[$month])->fetchColumn())throw new DomainException('Arsip lama terkunci.');
- if(!$r){if($action!=='init')throw new DomainException('Buat draft dahulu.');$d=['month'=>$month,'people'=>[],'excluded'=>[],'catalog'=>[],'rules'=>[],'budget_rate'=>8,'admin_rate'=>0,'admin_shares'=>[],'shares'=>[],'status'=>'draft'];}else{$d=$r['data'];if($d['status']==='locked')throw new DomainException('Periode terkunci.');}
+ if(!$r){if($action!=='init')throw new DomainException('Buat draft dahulu.');$d=['month'=>$month,'people'=>[],'excluded'=>[],'catalog'=>[],'rules'=>[],'budget_rate'=>8,'admin_rate'=>0,'admin_shares'=>[],'shares'=>[],'status'=>'draft'];}else{$d=$r['data'];if($d['status']==='locked'&&$action!=='unlock')throw new DomainException('Periode terkunci.');}
  switch($action){
  case 'init':case 'sync':$old=array_keys($d['people']);pf_sync_people($d,$s);pf_fill_salary($d,$s);foreach($s['catalog']??[] as $p)$d['catalog'][(string)$p['external_id']]=trim($p['category']);if($old!==array_keys($d['people'])){$d['shares']=BangkaPayrollEngine::shares($d['people']);foreach(array_diff(array_keys($d['people']),$old) as $id)$d['admin_shares'][$id]=1;}break;
  case 'budget':$d['budget_rate']=pf_rate($post['budget_rate']??null);$d['admin_rate']=pf_rate($post['admin_rate']??null);break;
@@ -19,9 +19,10 @@ function pb_apply(string $month,array $s,array $post):void {
  case 'restore':$id=$post['employee']??'';if(!isset($d['excluded'][$id]))throw new DomainException('Pegawai tidak valid.');$d['people'][$id]=$d['excluded'][$id];unset($d['excluded'][$id]);$d['shares']=BangkaPayrollEngine::shares($d['people']);break;
  case 'calculate':if(isset($post['base_salary']))pb_save_rows($d,$post);$d['calculation']=(new BangkaPayrollEngine())->calculate(['draft'=>$d,'sources'=>$s]);$d['status']='calculated';break;
  case 'validate':if($d['status']!=='calculated')throw new DomainException('Hitung ulang dahulu.');if(json_encode($d['calculation'])!==json_encode((new BangkaPayrollEngine())->calculate(['draft'=>$d,'sources'=>$s])))throw new DomainException('Sumber berubah. Hitung ulang.');$d['status']='validated';break;
- case 'lock':if($d['status']!=='validated')throw new DomainException('Validasi dahulu.');if(json_encode($d['calculation'])!==json_encode((new BangkaPayrollEngine())->calculate(['draft'=>$d,'sources'=>$s])))throw new DomainException('Sumber berubah. Hitung ulang.');$d['status']='locked';break;
+ case 'unlock':pf_unlock($d,$post);break;
+ case 'lock':if(!in_array($d['status'],['calculated','validated'],true))throw new DomainException('Hitung ulang dahulu.');if(json_encode($d['calculation'])!==json_encode((new BangkaPayrollEngine())->calculate(['draft'=>$d,'sources'=>$s])))throw new DomainException('Sumber berubah. Hitung ulang.');$d['status']='locked';$d['finalized_at']=date('Y-m-d H:i:s');break;
  default:throw new DomainException('Aksi tidak valid.');}
- if(!in_array($action,['calculate','validate','lock'],true)){$d['status']='draft';}
+ if(!in_array($action,['calculate','validate','lock','unlock'],true)){$d['status']='draft';unset($d['calculation']);}
  $payload=json_encode($d,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);$uid=(int)(bo_user()['id']??0);$v=$r?$r['version']+1:0;
  if($r)bo_exec("UPDATE bo_pf_monthly_draft SET payload=?,version=?,updated_by=?,updated_at=NOW() WHERE payroll_month=? AND unit_key='bangka'",[$payload,$v,$uid,$month]);else bo_exec('INSERT INTO bo_pf_monthly_draft VALUES(?,?,?,?,?,NOW())',[$month,'bangka',$payload,$v,$uid]);
  bo_exec('INSERT INTO bo_pf_monthly_revision(payroll_month,unit_key,version,action_key,payload,changed_by,changed_at) VALUES(?,?,?,?,?,?,NOW())',[$month,'bangka',$v,$action,$payload,$uid]);$db->commit();
