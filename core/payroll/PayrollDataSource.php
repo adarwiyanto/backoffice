@@ -2,12 +2,13 @@
 require_once __DIR__.'/../ProductCatalog.php';
 require_once __DIR__.'/../Payroll.php';
 require_once __DIR__.'/EmployeeSalary.php';
-function pf_sources(string $month): array {
+function pf_sources(string $month, string $branch = 'belitung'): array {
+ if(!in_array($branch,['belitung','bangka'],true))throw new DomainException('Cabang tidak valid.');
  $out=['errors'=>[],'month'=>$month];$conn=null;
  $read=function(string $key,callable $fn)use(&$out){try{$out[$key]=$fn();}catch(Throwable $e){error_log('Payroll foundation '.$key.': '.$e->getMessage());$out['errors'][$key]=$e instanceof DomainException?$e->getMessage():'Data belum tersedia; periksa log server.';}};
- $read('catalog',function(){pc_schema();if(!bo_exec('SELECT 1 FROM bo_product_sync_state WHERE branch=?',['belitung'])->fetchColumn())throw new DomainException('Master produk belum disinkronkan.');return pc_rows('belitung');});
- $read('catalog_state',function(){pc_schema();return bo_exec('SELECT * FROM bo_product_sync_state WHERE branch=?',['belitung'])->fetch()?:null;});
- $read('connection',fn()=>pc_connection('belitung'));
+ $read('catalog',function()use($branch){pc_schema();if(!bo_exec('SELECT 1 FROM bo_product_sync_state WHERE branch=?',[$branch])->fetchColumn())throw new DomainException('Master produk belum disinkronkan.');return pc_rows($branch);});
+ $read('catalog_state',function()use($branch){pc_schema();return bo_exec('SELECT * FROM bo_product_sync_state WHERE branch=?',[$branch])->fetch()?:null;});
+ $read('connection',fn()=>pc_connection($branch));
  $conn=$out['connection']??null;
  if($conn){
   $read('omset',function()use($conn,$month){$d=pc_api($conn,'dashboard_summary',['month'=>$month])['data'];if(!empty($d['errors']['month_sales'])||($d['month']['period']??null)!==$month||!is_numeric($d['revenue_month']??null))throw new DomainException('Omset dashboard tidak valid.');return $d['revenue_month'];});
@@ -19,8 +20,8 @@ function pf_sources(string $month): array {
  }
  $read('salaries',function(){pf_salary_schema();return pf_salary_map();});
  if(isset($out['people'],$out['assignments']))$out['people']=array_values(array_filter($out['people'],fn($p)=>isset($out['assignments'][(string)$p['employee_id']])));
- $read('attendance',fn()=>bo_payroll_attendance_map($month,'store'));
- $read('leave',fn()=>bo_payroll_schedule_leave_map($month,true));
+ if($branch==='belitung') $read('attendance',fn()=>bo_payroll_attendance_map($month,'store'));
+ if($branch==='belitung') $read('leave',fn()=>bo_payroll_schedule_leave_map($month,true));
  if(isset($out['omset'],$out['finance'])&&abs($out['omset']-$out['finance'])>.01)$out['errors']['reconciliation']='Omset Dashboard dan Keuangan berbeda.';
  if(isset($out['daily'])){$out['product_sales']=$out['daily']['products']??[];$out['daily']=$out['daily']['rows'];}
  if(isset($out['omset'],$out['daily'])&&abs($out['omset']-array_sum(array_column($out['daily'],'net_sales')))>.01)$out['errors']['daily_reconciliation']='Jumlah omset harian berbeda dari Dashboard.';
