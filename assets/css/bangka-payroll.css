@@ -1,0 +1,14 @@
+.pb-details .pb-actions {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0}
+.pb-details .pb-actions form {margin:0;display:inline-flex;width:auto}
+.pb-details .pb-final {border-top:1px solid #e4ebf3;padding-top:12px;margin-bottom:0}
+.pb-details .table-wrap {overflow-x:auto;max-width:100%}
+.pb-details table {min-width:1250px;width:100%;white-space:nowrap}
+.pb-details th,.pb-details td {text-align:right;font-variant-numeric:tabular-nums}
+.pb-details th:first-child,.pb-details td:first-child {position:sticky;left:0;z-index:1;text-align:left;background:#fff;min-width:130px}
+.pb-details thead th:first-child,.pb-details tfoot th:first-child {background:#e8f0fa}
+.pb-details th:nth-child(6),.pb-details td:nth-child(6) {text-align:center}
+.pb-details input[data-pb-money],.pb-details input[type=number] {text-align:right}
+.pb-details td:last-child,.pb-details tfoot {background:#edf4fb;font-weight:700}
+.pb-details dialog {border:1px solid #dbe5ef;border-radius:12px;padding:20px;width:min(460px,90vw);max-height:80vh;overflow:auto;color:inherit;background:#fff}
+.pb-details dialog::backdrop {background:rgba(20,35,55,.4)}
+.pb-details dialog .pb-actions {justify-content:space-between}

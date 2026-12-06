@@ -5,6 +5,7 @@ if(!$canWrite){http_response_code(403);echo 'Akses ditolak.';return;}
 require_once __DIR__.'/../core/payroll/MonthlyDraft.php';
 require_once __DIR__.'/../core/payroll/KpiExcel.php';
 require_once __DIR__.'/../core/payroll/PayrollRouter.php';
+if(($_GET['unit']??'belitung')==='bangka'){require __DIR__.'/payroll_bangka.php';return;}
 $pfEngine=PayrollRouter::engine('belitung');
 if(($_GET['unit']??'belitung')!=='belitung'){http_response_code(403);echo 'Unit belum aktif. <a href="?p=finance&view=payroll">Adena Belitung</a>';return;}
 if(!bo_payroll_valid_month($month))$month=date('Y-m');
@@ -30,7 +31,7 @@ function pf_money($v):string{return $v===null?'—':'Rp '.number_format((float)$
 <link rel="stylesheet" href="assets/css/unit-payroll.css"><section class="pf">
 <div class="page-title"><div><h1>Penggajian</h1><div class="muted">Perhitungan dan pengelolaan gaji pegawai</div></div><form method="get" class="filters"><input type="hidden" name="p" value="finance"><input type="hidden" name="view" value="payroll"><input type="hidden" name="unit" value="belitung"><div><label>Periode</label><input type="month" name="month" value="<?=e($month)?>" required></div><button class="btn primary">Terapkan</button></form></div>
 <div class="pf-period"><span>Periode aktif: <strong><?=e(date('m/Y',strtotime($month.'-01')))?></strong></span><span class="badge warn">Draft bulanan · Perhitungan THP</span></div>
-<nav class="pf-tabs"><a class="btn primary" href="?p=finance&view=payroll&month=<?=e($month)?>">Adena Belitung</a><?php foreach(['Adena Pangkal Pinang','Dapur','Back Office'] as $label):?><button class="btn" disabled><?=$label?></button><?php endforeach;?></nav>
+<nav class="pf-tabs"><a class="btn primary" href="?p=finance&view=payroll&month=<?=e($month)?>">Adena Belitung</a><a class="btn" href="?p=finance&view=payroll&unit=bangka&month=<?=e($month)?>">Adena Pangkal Pinang</a><?php foreach(['Dapur','Back Office'] as $label):?><button class="btn" disabled><?=$label?></button><?php endforeach;?></nav>
 <div class="pf-metrics"><?php foreach(['Omset Total'=>$pfLocked?null:($s['omset']??null),'Omset Reguler'=>$pfTotals['regular']??null,'Anggaran Gaji'=>$calc['budget']??($pfTotals&&isset($pfDraft['data']['budget_rate'])?round($pfTotals['regular']*$pfDraft['data']['budget_rate']/100):null),'Insentif KPI'=>$pool,'Insentif Khusus'=>$pfTotals['special']??null,'Anggaran Admin'=>$adminBudget] as $label=>$v):?><div class="card metric"><span class="pf-metric-mark" aria-hidden="true"></span><div class="label"><?=$label?></div><div class="value"><?=pf_money($v)?></div></div><?php endforeach;?></div>
 <div class="pf-budget-grid"><div class="card section"><h3>Pengaturan Anggaran Gaji</h3>
 <p>Omset reguler: <strong><?=pf_money($pfTotals['regular']??null)?></strong></p>
