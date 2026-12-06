@@ -10,7 +10,7 @@ try{
  $r=$slipUnit==='belitung'?pf_draft_read($month):pb_read($month);
  if(!$r||$r['version']!==(int)($_POST['version']??-1))throw new DomainException('Versi berubah. Muat ulang halaman penggajian.');
  $d=$r['data'];$c=$d['calculation']??null;$final=($d['status']??'')==='locked';
- if(($d['month']??'')!==$month||!$c||empty($d['people'])||($slipUnit==='belitung'&&empty($c['complete']))||($slipUnit==='bangka'&&!in_array($d['status']??'',['calculated','validated','locked'],true)))throw new DomainException('Hitung ulang dahulu.');
+ if(($d['month']??'')!==$month||!$c||empty($d['people'])||($slipUnit==='belitung'&&empty($c['complete']))||($slipUnit==='bangka'&&!in_array($d['status']??'',['calculated','validated','locked'],true)))throw new DomainException('Simpan Semua dahulu.');
  if(!$final){if($slipUnit==='belitung'&&pf_locked($month))throw new DomainException('Arsip lama terkunci.');$fresh=PayrollRouter::engine($slipUnit)->calculate(['draft'=>$d,'sources'=>pf_sources($month,$slipUnit)]);pf_assert_fresh($c,$fresh);}
  $ids=isset($_POST['single'])?[(string)$_POST['single']]:(($_POST['mode']??'')==='all'?array_keys($d['people']):($_POST['employees']??[]));
  if(!is_array($ids)||!$ids)throw new DomainException('Pilih pegawai dahulu.');foreach($ids as $id)if(!is_scalar($id))throw new DomainException('Pilihan pegawai tidak valid.');$ids=array_unique($ids);$items=[];

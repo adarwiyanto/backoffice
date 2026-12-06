@@ -28,7 +28,7 @@ $pool=$budget===null?null:max(0,round($budget-$base));
 if($calc&&!$calc['complete'])$calcError='Lengkapi KPI, gaji pokok dan penempatan sebelum menyimpan hasil. Anggaran dan admin tetap ditampilkan.';
 function pf_money($v):string{return $v===null?'—':'Rp '.number_format((float)$v,0,',','.');}
 ?>
-<link rel="stylesheet" href="assets/css/unit-payroll.css"><section class="pf">
+<link rel="stylesheet" href="assets/css/unit-payroll.css?v=20261206-ui2"><section class="pf">
 <div class="page-title"><div><h1>Penggajian</h1><div class="muted">Perhitungan dan pengelolaan gaji pegawai</div></div><form method="get" class="filters"><input type="hidden" name="p" value="finance"><input type="hidden" name="view" value="payroll"><input type="hidden" name="unit" value="belitung"><div><label>Periode</label><input type="month" name="month" value="<?=e($month)?>" required></div><button class="btn primary">Terapkan</button></form></div>
 <div class="pf-period"><span>Periode aktif: <strong><?=e(date('m/Y',strtotime($month.'-01')))?></strong></span><span class="badge warn"><?=e($pfLocked?'LOCKED':'Draft bulanan · Perhitungan THP')?></span></div>
 <nav class="pf-tabs"><a class="btn primary" href="?p=finance&view=payroll&month=<?=e($month)?>">Adena Belitung</a><a class="btn" href="?p=finance&view=payroll&unit=bangka&month=<?=e($month)?>">Adena Pangkal Pinang</a><?php foreach(['Dapur','Back Office'] as $label):?><button class="btn" disabled><?=$label?></button><?php endforeach;?></nav>
