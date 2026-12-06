@@ -21,7 +21,7 @@ final class BelitungPayrollEngine {
   }
   $budget=(int)round($o*$d['budget_rate']/100);$pool=max(0,(int)round($budget-$base));$ab=(int)round($o*$d['admin_rate']/100);$special=(int)round($t['special']);
   $kpi=self::allocate($pool,$incomplete?[]:$weights);$sp=self::allocate($special,array_fill_keys(array_keys($rows),1));$ad=self::allocate($ab,$admin);
-  foreach($rows as $id=>&$r){$p=$d['people'][$id];$v=$p['components']??[];$r['incentive']=$incomplete?null:($kpi[$id]??0);$r['special']=$sp[$id];$r['admin']=$ad[$id]??0;$r['thp']=$incomplete?null:(float)$p['base_salary']+$r['incentive']+$r['special']+$r['admin']+($v['overtime']??0)-array_sum(array_intersect_key($v,array_flip(['penalty','loan','bpjs','tax'])));}unset($r);
+  foreach($rows as $id=>&$r){$p=$d['people'][$id];$v=$p['components']??[];$r['incentive']=$incomplete?null:($kpi[$id]??0);$r['special']=$sp[$id];$r['admin']=$ad[$id]??0;$r['thp']=$incomplete?null:(float)$p['base_salary']+$r['incentive']+$r['special']+$r['admin']+($v['overtime']??0)-array_sum(array_intersect_key($v,array_flip(['penalty','loan','bpjs','bpjs_tk','tax'])));}unset($r);
   return ['complete'=>!$incomplete,'rows'=>$rows,'budget'=>$budget,'base'=>$base,'pool'=>$pool,'admin_budget'=>$ab,'special'=>$special,'unallocated_kpi'=>$pool-array_sum($kpi),'unallocated_admin'=>$ab-array_sum($ad),'unallocated_special'=>$special-array_sum($sp)];
  }
 }
