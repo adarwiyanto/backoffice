@@ -1,0 +1,9 @@
+[2026-07-12 10:24:48] [BACKOFFICE backup settings] Uncaught Error: Call to undefined function escapeshellarg() in /home/adey8293/public_html/bo/modules/settings.php:21
+Stack trace:
+#0 /home/adey8293/public_html/bo/index.php(6): include()
+#1 {main}
+  thrown in settings.php:21
+[2026-07-12 12:37:15] [BACKOFFICE OAuth connect] OAuth redirect generated for https://bo.adena.co.id/backup_google_callback.php
+[2026-07-12 12:39:05] [BACKOFFICE OAuth connect] OAuth redirect generated for https://bo.adena.co.id/backup_google_callback.php
+[2026-07-12 12:39:14] [BACKOFFICE OAuth callback] OAuth callback received.
+[2026-07-12 12:39:21] [BACKOFFICE OAuth callback] OAuth connected successfully.
