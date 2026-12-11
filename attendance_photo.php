@@ -1,0 +1,2 @@
+<?php
+require_once __DIR__.'/core/Auth.php';bo_require_login();if(!in_array(strtolower(bo_user()['role_key']??''),['owner','admin'],true)){http_response_code(403);exit;}require_once __DIR__.'/core/AttendanceLive.php';al_schema();$photo=bo_exec('SELECT photo FROM bo_live_events WHERE id=?',[(int)($_GET['id']??0)])->fetchColumn();if(!$photo){http_response_code(404);exit;}header('Content-Type: image/jpeg');header('X-Content-Type-Options: nosniff');header('Cache-Control: private, no-store');echo $photo;
