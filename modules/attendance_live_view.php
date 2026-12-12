@@ -27,6 +27,15 @@ $filtered=array_filter($roster,fn($p)=>$unit===''||$p['unit']===$unit);uasort($f
 $locs=bo_exec('SELECT * FROM bo_live_locations')->fetchAll();$locMap=array_column($locs,null,'unit_key');
 ?>
 <?php if($msg!==''):?><div class="alert" role="status"><?=e($msg)?></div><?php endif;?>
+<?php if (strtolower(trim(bo_user()['role_key'] ?? '')) === 'owner'): ?>
+<div class="al-panel al-toolbar">
+  <form method="post" action="attendance_owner_test.php">
+    <input type="hidden" name="csrf" value="<?=e($csrf)?>">
+    <button class="al-btn al-primary">Uji absensi sebagai owner</button>
+  </form>
+  <p class="al-muted">Uji kamera, GPS, dan radius lokasi Back Office. Hasil uji tidak masuk rekap pegawai.</p>
+</div>
+<?php endif; ?>
 <div class="al-panel al-toolbar"><form method="get" class="al-filters"><input type="hidden" name="p" value="attendance"><input type="hidden" name="tab" value="<?=e($tab)?>"><label>Periode<input type="month" name="month" value="<?=e($month)?>" required></label><label>Unit<select name="unit"><option value="">Semua unit</option><?php foreach($units as $k=>$v):?><option value="<?=e($k)?>" <?=$unit===$k?'selected':''?>><?=e($v)?></option><?php endforeach;?></select></label><?php if($tab==='daily'):?><label>Tanggal<input type="date" name="day" value="<?=e($day)?>"></label><?php endif;?><button class="al-btn al-primary">Tampilkan</button></form><div class="al-actions"><?php if($tab!=='location'):?><button type="button" class="al-btn" id="al-export">Export CSV (Excel)</button><?php endif;?><?php if(!$locked&&$month<date('Y-m')):?><form method="post" onsubmit="return confirm('Kunci transaksi seluruh unit pada bulan ini?')"><?php alv_hidden($csrf,$month,'lock');?><button class="al-btn">Final &amp; Lock</button></form><?php endif;?></div></div>
 <p class="al-muted">Periode <?=e($month)?> · <?=$locked?'Transaksi terkunci':'Terbuka'?> · Absensi live tidak otomatis memotong gaji.<?=$month<date('Y-m')?' Daftar historis direkonstruksi dari master saat ini dan riwayat transaksi.':''?></p>
 <?php if($tab==='location'):?>
