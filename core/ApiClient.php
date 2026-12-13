@@ -59,6 +59,10 @@ function bo_decrypt_secret(?string $stored): string {
   return '';
 }
 function bo_api_token_from_conn(array $conn): string {
+  if (($conn['system_type'] ?? '') === 'dapur' && strtolower(rtrim((string)($conn['base_url'] ?? ''), '/')) === 'https://dapur.adena.co.id') {
+    $token = trim((string)getenv('BO_DAPUR_API_TOKEN'));
+    if ($token !== '') return $token;
+  }
   $encrypted=bo_decrypt_secret($conn['api_token_encrypted'] ?? '');
   return $encrypted;
 }
