@@ -1,0 +1,11 @@
+.dapur-payroll .btn.primary { background: #1554bd; border-color: #1554bd; color: white; }
+.dapur-payroll .btn.primary:disabled { opacity: .55; }
+.dapur-payroll .metric { border-top: 2px solid #b9d6ff; }
+.dapur-payroll .pd-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+.dapur-payroll input[data-pd-money] { width: 9rem; }
+.dapur-payroll input[data-pd-money]:focus { outline: 2px solid #2563eb; outline-offset: 1px; }
+.dapur-payroll dialog { max-width: min(42rem, 94vw); max-height: 85vh; padding: 1.25rem; border: 1px solid #b9d6ff; border-radius: 12px; }
+.dapur-payroll dialog::backdrop { background: rgb(15 23 42 / 45%); }
+@media (min-width: 1101px) {
+    .dapur-payroll .pf-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
