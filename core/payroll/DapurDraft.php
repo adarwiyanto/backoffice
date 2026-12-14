@@ -15,6 +15,7 @@ function pd_legacy_locked(string $month): bool {
 }
 
 function pd_amount($value): string {
+ if ($value === null || $value === '') return '0';
  if (!is_string($value) || !preg_match('/^(?:[0-9]+|[0-9]{1,3}(?:\.[0-9]{3})+)(?:,[0-9]{1,2})?$/D', $value)) {
   throw new DomainException('Gunakan format angka Indonesia, misalnya 1.500.000,00.');
  }
@@ -42,26 +43,62 @@ function pd_apply(string $month, array $source, array $post): void {
    case 'sync':
     if (!isset($source['assignments'], $source['people'], $source['salaries'])) throw new DomainException('Data pegawai Dapur belum tersedia.');
     foreach ($draft['people'] as $id=>$person) {
-     if (($source['assignments'][$id]['assignment_id'] ?? null) != $person['assignment_id']) unset($draft['people'][$id]);
+     if (($source['assignments'][$id]['assignment_id'] ?? null) == $person['assignment_id']) continue;
+     if (isset($source['assignments'][$id])) {
+      $draft['people'][$id]['assignment_id'] = $source['assignments'][$id]['assignment_id'];
+      continue;
+     }
+     $amount = $person['components']['daily_worker'] ?? 0;
+     if ($amount > 0) $draft['daily_workers'][] = ['name'=>$person['name'], 'amount'=>$amount];
+     unset($draft['people'][$id], $draft['admin_shares'][$id]);
     }
     pf_sync_people($draft, $source);
     pf_fill_salary($draft, $source);
     break;
    case 'budget':
     $draft['budget_rate'] = pf_rate(pd_amount($post['budget_rate'] ?? null));
+    $draft['admin_rate'] = pf_rate(pd_amount($post['admin_rate'] ?? null));
+    break;
+   case 'admin':
+    $draft['admin_shares'] = array_intersect_key(array_fill_keys($post['recipient'] ?? [], true), $draft['people']);
+    break;
+   case 'categories':
+    if (!isset($source['sales'])) throw new DomainException('Omset kategori Dapur belum tersedia.');
+    foreach ($source['sales']['groups'] as $key=>$group) {
+     unset($draft['special_rates'][$key]);
+     if ($key !== pf_key('Kemasan') && isset($post['special'][$key])) {
+      $draft['special_rates'][$key] = pf_rate(pd_amount($post['rate'][$key] ?? null));
+     }
+    }
+    break;
+   case 'daily_workers':
+    foreach ($draft['people'] as $id=>&$person) {
+     if (array_key_exists($id, $post['employee_daily'] ?? [])) {
+      $person['components']['daily_worker'] = (float)pf_salary_amount(pd_amount($post['employee_daily'][$id]));
+     }
+    }
+    unset($person);
+    $workers = [];
+    foreach ($post['worker_name'] ?? [] as $index=>$name) {
+     if (isset($post['remove_worker'][$index])) continue;
+     $name = trim((string)$name);
+     $amount = (float)pf_salary_amount(pd_amount($post['worker_amount'][$index] ?? null));
+     if ($name === '' && $amount === 0.0) continue;
+     if ($name === '' || strlen($name) > 160) throw new DomainException('Isi nama pekerja harian (maksimal 160 byte).');
+     $workers[] = ['name'=>$name, 'amount'=>$amount];
+    }
+    $draft['daily_workers'] = $workers;
     break;
    case 'save':
    case 'calculate':
     $salaries = array_map('pd_amount', $post['base_salary'] ?? []);
     $components = [];
     foreach (array_keys($draft['people']) as $id) {
-     foreach (['daily_worker','overtime','penalty','loan','bpjs','bpjs_tk','tax'] as $key) {
+     foreach (['overtime','penalty','loan','bpjs','bpjs_tk','tax'] as $key) {
       $components[$id][$key] = pf_salary_amount(pd_amount($post['components'][$id][$key] ?? null));
      }
     }
     pf_save_components($draft, ['base_salary'=>$salaries,'components'=>$components]);
-    foreach ($draft['people'] as $id=>&$person) $person['components']['daily_worker'] = (float)$components[$id]['daily_worker'];
-    unset($person);
     if ($action === 'calculate') {
      $draft['calculation'] = $engine->calculate($draft, $source);
      $draft['status'] = 'calculated';
@@ -71,6 +108,14 @@ function pd_apply(string $month, array $source, array $post): void {
    case 'lock':
     if ($draft['status'] !== ($action === 'lock' ? 'validated' : 'calculated')) {
      throw new DomainException($action === 'lock' ? 'Validasi hasil dahulu.' : 'Hitung Ulang dahulu.');
+    }
+    if (!isset($source['sales'], $source['kpi'], $source['assignments'], $source['leave'])) {
+     throw new DomainException('Muat ulang data sumber sebelum memvalidasi atau mengunci periode.');
+    }
+    foreach ($draft['people'] as $id=>$person) {
+     if (($source['assignments'][$id]['assignment_id'] ?? null) != $person['assignment_id']) {
+      throw new DomainException('Sinkronkan penempatan pegawai sebelum validasi.');
+     }
     }
     pf_assert_fresh($draft['calculation'], $engine->calculate($draft, $source));
     $draft['status'] = $action === 'lock' ? 'locked' : 'validated';
@@ -82,7 +127,7 @@ function pd_apply(string $month, array $source, array $post): void {
    default:
     throw new DomainException('Aksi tidak valid.');
   }
-  if (in_array($action, ['init','sync','budget','save'], true)) {
+  if (in_array($action, ['init','sync','budget','save','admin','categories','daily_workers'], true)) {
    $draft['status'] = 'draft';
    unset($draft['calculation']);
   }
