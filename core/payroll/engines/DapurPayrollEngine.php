@@ -40,15 +40,13 @@ final class DapurPayrollEngine {
    $scoreTotal += $score;
    $components = $employee['components'] ?? [];
    $base = (int)round(100 * (float)($employee['base_salary'] ?? 0));
-   $dailyWorker = (int)round(100 * ($components['daily_worker'] ?? 0));
    $overtime = (int)round(100 * ($components['overtime'] ?? 0));
    $deductions = (int)round(100 * array_sum(array_intersect_key($components, array_flip(['penalty','loan','bpjs','bpjs_tk','tax']))));
    $totals['base'] += $base;
-   $totals['daily_worker'] += $dailyWorker;
    $totals['overtime'] += $overtime;
    $rows[$id] = [
     'kpi' => $score, 'coefficient' => $coefficient, 'effective' => $score * ($coefficient ?? 0),
-    'absence_dates' => $dates, 'fixed_take_home' => $base + $dailyWorker + $overtime - $deductions,
+    'absence_dates' => $dates, 'fixed_take_home' => $base + $overtime - $deductions,
    ];
   }
   $remaining = $budget - array_sum($totals);
