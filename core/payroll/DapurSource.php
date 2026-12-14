@@ -36,7 +36,14 @@ function pd_sales(array $connection, string $month): array {
  }
  // Read the paginated resources to include discounts and avoid the sales-list 500-row cap.
  $daily = [];
- $discount = 0;
+ $products = [];
+ foreach (pd_resource_rows($connection, 'products', []) as $product) {
+  $products[$product['id']] = trim((string)($product['category'] ?? '')) ?: 'Tanpa Kategori';
+ }
+ $groups = [];
+ foreach ($products as $category) {
+  $groups[pf_key($category)] ??= ['name'=>$category, 'sales'=>0];
+ }
  for ($date = $start; $date <= $end; $date = date('Y-m-d', strtotime($date.' +1 day'))) {
   $daily[$date] = 0;
   foreach (pd_resource_rows($connection, 'stock_transfers', ['sale_date'=>$date]) as $sale) {
@@ -45,8 +52,12 @@ function pd_sales(array $connection, string $month): array {
    $daily[$date] += $amount;
    $itemNet = 0;
    foreach (pd_resource_rows($connection, 'stock_transfer_items', ['sale_id'=>$sale['id']]) as $item) {
-    $itemNet += (int)round(100 * (float)$item['subtotal']);
-    $discount += (int)round(100 * (float)($item['discount_amount'] ?? 0));
+    $subtotal = (int)round(100 * (float)$item['subtotal']);
+    $itemNet += $subtotal;
+    $category = $products[$item['finished_product_id']] ?? 'Tanpa Kategori';
+    $key = pf_key($category);
+    $groups[$key] ??= ['name'=>$category, 'sales'=>0];
+    $groups[$key]['sales'] += $subtotal;
    }
    if ($itemNet !== $amount) throw new DomainException('Rincian transaksi Dapur tidak cocok pada '.$date.'.');
   }
@@ -55,7 +66,7 @@ function pd_sales(array $connection, string $month): array {
  if ($net !== (int)round(100 * (float)$finance['internal_distribution_value'])) {
   throw new DomainException('Omset harian dan keuangan Dapur berbeda. Muat ulang setelah transaksi selesai.');
  }
- return ['gross'=>$net + $discount, 'discount'=>$discount, 'net'=>$net, 'daily'=>$daily];
+ return ['net'=>$net, 'daily'=>$daily, 'groups'=>$groups];
 }
 
 function pd_sources(string $month): array {
@@ -79,7 +90,7 @@ function pd_sources(string $month): array {
    }
    $scores = [];
    foreach ($data['employees'] as $employee) {
-    $value = $employee['total_points'] ?? null;
+    $value = $employee['total_points'] ?? 0;
     if (!is_numeric($value) || !is_finite((float)$value) || (float)$value < 0) {
      throw new DomainException('Poin KPI Dapur tidak valid.');
     }
