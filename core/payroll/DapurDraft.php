@@ -49,7 +49,7 @@ function pd_apply(string $month, array $source, array $post): void {
       continue;
      }
      $amount = $person['components']['daily_worker'] ?? 0;
-     if ($amount > 0) $draft['daily_workers'][] = ['name'=>$person['name'], 'amount'=>$amount];
+     if ($amount > 0) $draft['legacy_daily_amounts'][$id] = $amount;
      unset($draft['people'][$id], $draft['admin_shares'][$id]);
     }
     pf_sync_people($draft, $source);
@@ -62,22 +62,19 @@ function pd_apply(string $month, array $source, array $post): void {
    case 'admin':
     $draft['admin_shares'] = array_intersect_key(array_fill_keys($post['recipient'] ?? [], true), $draft['people']);
     break;
-   case 'categories':
-    if (!isset($source['sales'])) throw new DomainException('Omset kategori Dapur belum tersedia.');
-    foreach ($source['sales']['groups'] as $key=>$group) {
-     unset($draft['special_rates'][$key]);
-     if ($key !== pf_key('Kemasan') && isset($post['special'][$key])) {
-      $draft['special_rates'][$key] = pf_rate(pd_amount($post['rate'][$key] ?? null));
+   case 'category_save':
+   case 'category_remove':
+    $category = (string)($post['category'] ?? '');
+    if ($action === 'category_remove') {
+     unset($draft['special_rates'][$category]);
+    } else {
+     if ($category === '' || $category === pf_key('Kemasan') || !isset($source['sales']['groups'][$category])) {
+      throw new DomainException('Pilih kategori Dapur yang tersedia.');
      }
+     $draft['special_rates'][$category] = pf_rate(pd_amount($post['rate'] ?? null));
     }
     break;
    case 'daily_workers':
-    foreach ($draft['people'] as $id=>&$person) {
-     if (array_key_exists($id, $post['employee_daily'] ?? [])) {
-      $person['components']['daily_worker'] = (float)pf_salary_amount(pd_amount($post['employee_daily'][$id]));
-     }
-    }
-    unset($person);
     $workers = [];
     foreach ($post['worker_name'] ?? [] as $index=>$name) {
      if (isset($post['remove_worker'][$index])) continue;
@@ -127,7 +124,7 @@ function pd_apply(string $month, array $source, array $post): void {
    default:
     throw new DomainException('Aksi tidak valid.');
   }
-  if (in_array($action, ['init','sync','budget','save','admin','categories','daily_workers'], true)) {
+  if (in_array($action, ['init','sync','budget','save','admin','category_save','category_remove','daily_workers'], true)) {
    $draft['status'] = 'draft';
    unset($draft['calculation']);
   }
