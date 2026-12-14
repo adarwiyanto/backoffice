@@ -8,12 +8,44 @@ const formatInput = input => {
     input.value = grouped + (fraction.length ? ',' + fraction.join('').slice(0, 2) : '');
 };
 
-document.querySelectorAll('[data-pd-money]').forEach(input => {
-    input.addEventListener('input', () => formatInput(input));
-});
+document.addEventListener('input', event => {
+    if (event.target.matches('[data-pd-money]')) formatInput(event.target);
+}, true);
 
 const currency = new Intl.NumberFormat('id-ID', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const money = cents => 'Rp ' + currency.format(cents / 100);
+const read = input => Math.round(100 * Number(input.value.replaceAll('.', '').replace(',', '.')));
+const category = document.getElementById('pd-category');
+if (category) {
+    const options = [...category.options];
+    const search = document.getElementById('pd-category-search');
+    search.addEventListener('input', () => {
+        const current = category.value;
+        const query = search.value.trim().toLowerCase();
+        const filtered = options.filter(option => !option.value || option.text.toLowerCase().includes(query));
+        category.replaceChildren(...filtered);
+        category.value = filtered.some(option => option.value === current) ? current : '';
+    });
+}
+const workerRows = document.getElementById('pd-worker-rows');
+const addWorker = document.getElementById('pd-add-worker');
+if (addWorker) {
+    const template = document.getElementById('pd-worker-blank').cloneNode(true);
+    template.removeAttribute('id');
+    addWorker.addEventListener('click', () => {
+        const row = template.cloneNode(true);
+        workerRows.append(row);
+        row.querySelector('input').focus();
+    });
+    const showWorkerTotal = () => {
+        let cents = 0;
+        workerRows.querySelectorAll('[data-pd-money]').forEach(input => {
+            if (!input.closest('tr').querySelector('[type="checkbox"]')?.checked) cents += read(input);
+        });
+        document.getElementById('pd-worker-total').textContent = money(cents);
+    };
+    workerRows.addEventListener('input', showWorkerTotal);
+}
 const admin = document.getElementById('pd-admin');
 if (admin) {
     const recipients = [...admin.querySelectorAll('input[type="checkbox"]')];
@@ -34,7 +66,6 @@ if (admin) {
 
 const form = document.getElementById('pd-salaries');
 if (form) {
-    const read = input => Math.round(100 * Number(input.value.replaceAll('.', '').replace(',', '.')));
     const show = (key, cents) => {
         document.querySelector('[data-pd-total="' + key + '"]').textContent = money(cents);
     };
@@ -50,7 +81,8 @@ if (form) {
         Object.entries(totals).forEach(([key, value]) => show(key, value));
         if (form.dataset.budget === '') return;
         const remaining = Number(form.dataset.budget) - Number(form.dataset.daily) - totals.base - totals.overtime;
-        show('remaining', remaining);
+        show('remaining', Math.max(0, remaining));
+        show('pool', Math.max(0, remaining));
         if (rows.some(row => row.dataset.score === '')) return;
         const pool = Math.max(0, remaining);
         const scoreTotal = rows.reduce((total, row) => total + Number(row.dataset.score), 0);
