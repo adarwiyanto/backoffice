@@ -24,7 +24,9 @@ try {
   header('Location: '.$url, true, 303);
   exit;
  }
- if ($record && !$locked) $preview = PayrollRouter::engine('dapur')->calculate($record['data'], $source);
+ if (!$locked && ($record || isset($source['sales']))) {
+  $preview = PayrollRouter::engine('dapur')->calculate($record['data'] ?? ['month'=>$month, 'people'=>[]], $source);
+ }
 } catch (Throwable $exception) {
  error_log($exception->getMessage());
  $error = $exception instanceof DomainException ? $exception->getMessage() : 'Payroll Dapur belum tersedia. Periksa log server.';
@@ -35,16 +37,12 @@ $status = $draft['status'] ?? 'draft';
 $locked = $legacy || $status === 'locked';
 $editable = $canWrite && !$locked;
 $calculation = $locked ? ($draft['calculation'] ?? null) : $preview;
-$fresh = $preview && isset($draft['calculation']) && json_encode($preview) === json_encode($draft['calculation']);
+$fresh = $preview && isset($source['sales'], $source['kpi'], $source['assignments'], $source['leave'], $draft['calculation']) &&
+ json_encode($preview) === json_encode($draft['calculation']);
 $sales = $calculation['sales'] ?? $source['sales'] ?? [];
-$components = ['daily_worker'=>'Uang Anak Harian','overtime'=>'Lembur','penalty'=>'Punishment','loan'=>'Kasbon','bpjs'=>'BPJS','bpjs_tk'=>'BPJS TK','tax'=>'PPh21'];
-$totals = ['base'=>0,'daily_worker'=>0,'overtime'=>0];
-foreach ($draft['people'] ?? [] as $person) {
- $totals['base'] += (int)round(100*(float)($person['base_salary'] ?? 0));
- foreach (['daily_worker','overtime'] as $key) $totals[$key] += (int)round(100*($person['components'][$key] ?? 0));
-}
-$budget = isset($sales['net'],$draft['budget_rate']) ? (int)round($sales['net']*$draft['budget_rate']/100) : null;
-$remaining = $budget === null ? null : $budget - array_sum($totals);
+$deductions = ['penalty'=>'Punishment','loan'=>'Kasbon','bpjs'=>'BPJS','bpjs_tk'=>'BPJS TK','tax'=>'PPh21'];
+$metrics = ['total'=>$sales['net']??null] + ($calculation ?? []) + ($calculation['totals'] ?? []);
+$budget = $calculation['budget'] ?? null;
 
 function pd_display($cents): string { return $cents === null ? '—' : 'Rp '.number_format($cents / 100, 2, ',', '.'); }
 function pd_input($value): string { return $value === null ? '' : number_format((float)$value, 2, ',', '.'); }
@@ -74,8 +72,8 @@ function pd_fields(string $action): void {
  <?php if ($error): ?><p class="alert warn"><?=e($error)?></p><?php endif; ?>
  <?php foreach ($source['errors'] ?? [] as $message): ?><p class="alert warn"><?=e($message)?></p><?php endforeach; ?>
  <div class="pf-metrics">
-  <?php foreach (['gross'=>'Omset Total','discount'=>'Pemotongan Omset','net'=>'Omset Setelah Pemotongan','budget'=>'Anggaran Gaji','base'=>'Gaji Pokok','daily_worker'=>'Uang Anak Harian','overtime'=>'Lembur','remaining'=>'Sisa Anggaran Insentif KPI'] as $key=>$label):
-   $value = ($sales+$totals+['budget'=>$budget,'remaining'=>$remaining])[$key] ?? null; ?>
+  <?php foreach (['total'=>'Omset Total Dapur','special_sales'=>'Omset Kategori Khusus','regular'=>'Omset Reguler','special'=>'Total Insentif Khusus','budget'=>'Anggaran Gaji','admin'=>'Anggaran Admin','base'=>'Gaji Pokok','daily_worker'=>'Uang Anak Harian','overtime'=>'Lembur','remaining'=>'Sisa Anggaran Insentif KPI'] as $key=>$label):
+   $value = $metrics[$key] ?? null; ?>
    <div class="card metric"><div class="label"><?=e($label)?></div><div class="value" data-pd-total="<?=e($key)?>"><?=pd_display($value)?></div></div>
   <?php endforeach; ?>
  </div>
@@ -83,7 +81,8 @@ function pd_fields(string $action): void {
   <div class="card section pd-actions">
    <?php if ($record && $editable): ?>
     <form method="post"><?php pd_fields('budget'); ?>
-     <label>Persentase anggaran gaji (%) <input name="budget_rate" inputmode="decimal" data-pd-money required value="<?=e(pd_input($draft['budget_rate']??null))?>"></label>
+     <label>Persentase anggaran gaji (%) <input name="budget_rate" inputmode="decimal" data-pd-money value="<?=e(pd_input($draft['budget_rate']??0))?>"></label>
+     <label>Persentase admin (%) <input name="admin_rate" inputmode="decimal" data-pd-money value="<?=e(pd_input($draft['admin_rate']??0))?>"></label>
      <button class="btn primary">Terapkan</button>
     </form>
    <?php endif; ?>
@@ -92,29 +91,71 @@ function pd_fields(string $action): void {
  <?php endif; ?>
  <?php if (!$record && $editable): ?><form method="post"><?php pd_fields('init'); ?><button class="btn primary">Buat Draft Bulanan</button></form><?php endif; ?>
  <?php if ($record): ?>
+  <?php if (!empty($sales['groups'])): ?>
+   <div class="card section">
+    <h3>Insentif Kategori Khusus</h3>
+    <?php if ($editable): ?><form method="post"><?php pd_fields('categories'); ?><?php endif; ?>
+    <div class="table-wrap"><table>
+     <thead><tr><th>Kategori</th><th>Omset</th><th>Khusus</th><th>Persentase</th><th>Insentif</th></tr></thead>
+     <tbody><?php foreach ($sales['groups'] as $key=>$group): $rate = $group['rate'] ?? null; ?>
+      <tr><th scope="row"><?=e($group['name'])?></th><td><?=pd_display($group['sales'])?></td>
+       <?php if ($editable && $key !== pf_key('Kemasan')): ?>
+        <td><input type="checkbox" name="special[<?=e($key)?>]" aria-label="Kategori khusus <?=e($group['name'])?>" <?=$rate!==null?'checked':''?>></td>
+        <td><input name="rate[<?=e($key)?>]" data-pd-money inputmode="decimal" aria-label="Persentase <?=e($group['name'])?>" value="<?=e(pd_input($rate))?>"></td>
+       <?php else: ?><td><?=$rate===null?'–':'Ya'?></td><td><?=$rate===null?'–':e(pd_input($rate)).'%'?></td><?php endif; ?>
+       <td><?=pd_display($group['incentive']??0)?></td></tr>
+     <?php endforeach; ?></tbody>
+    </table></div>
+    <?php if ($editable): ?><button class="btn primary">Simpan Kategori</button></form><?php endif; ?>
+   </div>
+  <?php endif; ?>
+  <div class="card section">
+   <h3>Uang Anak Harian</h3>
+   <?php if ($editable): ?><form method="post"><?php pd_fields('daily_workers'); ?><?php endif; ?>
+   <div class="table-wrap"><table><thead><tr><th>Nama</th><th>Nominal</th><?php if ($editable): ?><th>Hapus</th><?php endif; ?></tr></thead><tbody>
+    <?php foreach ($draft['people'] as $id=>$person): $amount = $person['components']['daily_worker'] ?? 0; ?>
+     <tr><th scope="row"><?=e($person['name'])?></th><td><?php if ($editable): ?>
+      <input name="employee_daily[<?=e($id)?>]" aria-label="Uang harian <?=e($person['name'])?>" value="<?=e(pd_input($amount))?>" inputmode="decimal" data-pd-money>
+     <?php else: ?><?=pd_display((int)round($amount*100))?><?php endif; ?></td><?php if ($editable): ?><td></td><?php endif; ?></tr>
+    <?php endforeach; ?>
+    <?php foreach ($draft['daily_workers'] ?? [] as $index=>$worker): ?>
+     <tr><?php if ($editable): ?>
+      <td><input name="worker_name[<?=$index?>]" aria-label="Nama pekerja harian" maxlength="160" value="<?=e($worker['name'])?>"></td>
+      <td><input name="worker_amount[<?=$index?>]" aria-label="Nominal pekerja harian" inputmode="decimal" data-pd-money value="<?=e(pd_input($worker['amount']))?>"></td>
+      <td><input type="checkbox" name="remove_worker[<?=$index?>]" aria-label="Hapus <?=e($worker['name'])?>"></td>
+     <?php else: ?><th scope="row"><?=e($worker['name'])?></th><td><?=pd_display((int)round($worker['amount']*100))?></td><?php endif; ?></tr>
+    <?php endforeach; ?>
+    <?php if ($editable): ?>
+     <tr><td><input name="worker_name[]" placeholder="Nama pekerja tambahan" aria-label="Nama pekerja tambahan" maxlength="160"></td>
+      <td><input name="worker_amount[]" aria-label="Nominal pekerja tambahan" inputmode="decimal" data-pd-money></td><td></td></tr>
+    <?php endif; ?>
+   </tbody></table></div>
+   <?php if ($editable): ?><button class="btn primary">Simpan Uang Anak Harian</button></form><?php endif; ?>
+  </div>
   <div class="card section">
    <h3>Rincian Gaji Pegawai</h3>
    <?php if ($editable): ?>
     <div class="pd-actions"><form method="post"><?php pd_fields('sync'); ?><button class="btn">Sinkron Pegawai</button></form></div>
-    <form method="post" id="pd-salaries" data-budget="<?=e($budget??'')?>"><?php pd_fields('save'); ?>
+    <form method="post" id="pd-salaries" data-budget="<?=e($budget??'')?>" data-daily="<?=e($metrics['daily_worker']??0)?>"><?php pd_fields('save'); ?>
    <?php endif; ?>
    <div class="table-wrap"><table>
-    <thead><tr><?php foreach (['Nama','Gaji Pokok',$components['daily_worker'],$components['overtime'],'KPI Dapur','Koefisien Omset','KPI Efektif','Insentif KPI',...array_values(array_slice($components,2)),'THP'] as $label): ?><th scope="col"><?=e($label)?></th><?php endforeach; ?></tr></thead>
+    <thead><tr><?php foreach (['Nama','Gaji Pokok','Lembur','KPI Dapur','Koefisien Absensi','KPI Efektif','Insentif KPI','Insentif Khusus','Admin',...array_values($deductions),'THP'] as $label): ?><th scope="col"><?=e($label)?></th><?php endforeach; ?></tr></thead>
     <tbody>
      <?php foreach ($draft['people'] as $id=>$person):
       $row = $calculation['rows'][$id] ?? [];
       $moneyCell = function (string $key, ?float $value, string $field) use ($editable, $person): void { ?>
-       <td><?php if ($editable): ?><input required data-pd-money data-pd-component="<?=e($key)?>" name="<?=e($field)?>" aria-label="<?=e($key.' '.$person['name'])?>" inputmode="decimal" value="<?=e(pd_input($value))?>"><?php else: ?><?=pd_display($value===null?null:(int)round(100*$value))?><?php endif; ?></td>
+       <td><?php if ($editable): ?><input data-pd-money data-pd-component="<?=e($key)?>" name="<?=e($field)?>" aria-label="<?=e($key.' '.$person['name'])?>" inputmode="decimal" value="<?=e(pd_input($value??0))?>"><?php else: ?><?=pd_display($value===null?null:(int)round(100*$value))?><?php endif; ?></td>
       <?php }; ?>
-      <tr data-pd-row data-score="<?=e($row['kpi']??'')?>" data-effective="<?=e($row['effective']??'')?>">
+      <tr data-pd-row data-score="<?=e($row['kpi']??'')?>" data-effective="<?=e($row['effective']??'')?>" data-fixed="<?=e((int)round(100*($person['components']['daily_worker']??0))+($row['special']??0)+($row['admin']??0))?>">
        <th scope="row"><?=e($person['name'])?></th>
        <?php $moneyCell('base', isset($person['base_salary'])?(float)$person['base_salary']:null, "base_salary[$id]");
-       foreach (['daily_worker','overtime'] as $key) $moneyCell($key, $person['components'][$key]??0, "components[$id][$key]"); ?>
+       $moneyCell('overtime', $person['components']['overtime']??0, "components[$id][overtime]"); ?>
        <td><?=isset($row['kpi'])?pd_input($row['kpi']):e(isset($source['kpi'][$id])?pd_input($source['kpi'][$id]):'—')?></td>
        <td><?=isset($row['coefficient'])?pd_input(100*$row['coefficient']).'%':'—'?></td>
        <td><?=isset($row['effective'])?pd_input($row['effective']):'—'?></td>
        <td data-pd-incentive><?=pd_display($row['incentive']??null)?></td>
-       <?php foreach (array_slice(array_keys($components),2) as $key) $moneyCell($key, $person['components'][$key]??0, "components[$id][$key]"); ?>
+       <td><?=pd_display($row['special']??null)?></td><td><?=pd_display($row['admin']??null)?></td>
+       <?php foreach (array_keys($deductions) as $key) $moneyCell($key, $person['components'][$key]??0, "components[$id][$key]"); ?>
        <td data-pd-thp><?=pd_display($row['thp']??null)?></td>
       </tr>
      <?php endforeach; ?>
@@ -122,6 +163,7 @@ function pd_fields(string $action): void {
     <p>Sisa insentif belum dibagikan <strong data-pd-total="unallocated"><?=pd_display($calculation['unallocated']??null)?></strong></p>
     <?php if ($editable): ?>
      <div class="pf-payroll-toolbar">
+      <button class="btn" type="button" data-pd-dialog="pd-admin">Pembagian Admin</button>
       <button class="btn primary" type="submit" name="submit_action" value="save">Simpan Semua</button>
       <button class="btn" type="submit" name="submit_action" value="calculate">Hitung Ulang</button>
      </div><p id="pd-preview-note" role="status" hidden>Pratinjau diperbarui. Perubahan belum disimpan.</p>
@@ -135,11 +177,23 @@ function pd_fields(string $action): void {
      <form method="post"><?php pd_fields('unlock'); ?><label>Alasan Unlock <input name="reason" required maxlength="500"></label><button class="btn">Unlock</button></form>
     <?php endif; ?>
   </div>
+  <?php if ($editable): ?>
+   <dialog class="payroll-dialog" id="pd-admin" data-budget="<?=e($calculation['admin']??0)?>">
+    <h3>Pembagian Admin</h3>
+    <p>Anggaran Admin <strong><?=pd_display($calculation['admin']??0)?></strong></p>
+    <form method="post"><?php pd_fields('admin'); ?>
+     <div class="table-wrap"><table><thead><tr><th>Pegawai</th><th>Pilih</th><th>Persentase</th><th>Nominal</th></tr></thead><tbody>
+      <?php foreach ($draft['people'] as $id=>$person): ?>
+       <tr><th scope="row"><?=e($person['name'])?></th><td><input type="checkbox" name="recipient[]" value="<?=e($id)?>" aria-label="Pilih <?=e($person['name'])?>" <?=isset($draft['admin_shares'][$id])?'checked':''?>></td><td data-admin-share></td><td data-admin-amount></td></tr>
+      <?php endforeach; ?>
+     </tbody></table></div><button class="btn primary">Simpan Pembagian</button>
+    </form><form method="dialog"><button class="btn">Tutup</button></form>
+   </dialog>
+  <?php endif; ?>
  <?php endif; ?>
  <?php if ($sales): ?>
   <dialog id="pd-sales">
    <h3>Omset Harian dan Koefisien Omset</h3>
-   <p>Pemotongan omset <?=pd_display($sales['discount'])?></p>
    <div class="table-wrap"><table><thead><tr><th>Tanggal</th><th>Omset Neto</th><th>Koefisien</th></tr></thead><tbody>
     <?php foreach ($sales['daily'] as $date=>$amount): ?><tr><td><?=e($date)?></td><td><?=pd_display($amount)?></td><td><?=pd_input($sales['net']>0?100*$amount/$sales['net']:0)?>%</td></tr><?php endforeach; ?>
    </tbody></table></div><form method="dialog"><button class="btn">Tutup</button></form>
@@ -151,4 +205,4 @@ function pd_fields(string $action): void {
   </details></div>
  <?php endif; ?>
 </section>
-<script src="assets/js/dapur-payroll.js?v=1" defer></script>
+<script src="assets/js/dapur-payroll.js?v=2" defer></script>
