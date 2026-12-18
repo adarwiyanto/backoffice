@@ -6,11 +6,35 @@ foreach([
 "CREATE TABLE IF NOT EXISTS bo_live_accounts (employee_key VARCHAR(100) PRIMARY KEY, password_hash VARCHAR(255) NOT NULL, device_hash CHAR(64) NULL, token_hash CHAR(64) NULL, expires_at DATETIME NULL, challenge_hash CHAR(64) NULL, challenge_at DATETIME NULL, UNIQUE KEY token_lookup(token_hash)) ENGINE=InnoDB",
 "CREATE TABLE IF NOT EXISTS bo_live_locations (unit_key VARCHAR(150) PRIMARY KEY, label VARCHAR(190) NOT NULL, lat DOUBLE NOT NULL, lng DOUBLE NOT NULL, radius INT NOT NULL DEFAULT 50) ENGINE=InnoDB",
 "CREATE TABLE IF NOT EXISTS bo_live_periods (month CHAR(7) PRIMARY KEY, locked TINYINT NOT NULL DEFAULT 0) ENGINE=InnoDB",
-"CREATE TABLE IF NOT EXISTS bo_live_events (id BIGINT AUTO_INCREMENT PRIMARY KEY, employee_key VARCHAR(100) NOT NULL, employee_name VARCHAR(190) NOT NULL, unit_key VARCHAR(150) NOT NULL, work_date DATE NOT NULL, month CHAR(7) NOT NULL, kind ENUM('in','out') NOT NULL, recorded_at DATETIME NOT NULL, lat DOUBLE NOT NULL, lng DOUBLE NOT NULL, accuracy DOUBLE NOT NULL, distance DOUBLE NOT NULL, photo MEDIUMBLOB NOT NULL, photo_hash CHAR(64) NOT NULL, status VARCHAR(20) NOT NULL, risk VARCHAR(255) NOT NULL, UNIQUE KEY one_event(employee_key,work_date,kind), KEY month_unit(month,unit_key)) ENGINE=InnoDB",
+"CREATE TABLE IF NOT EXISTS bo_live_events (id BIGINT AUTO_INCREMENT PRIMARY KEY, employee_key VARCHAR(100) NOT NULL, employee_name VARCHAR(190) NOT NULL, unit_key VARCHAR(150) NOT NULL, work_date DATE NOT NULL, month CHAR(7) NOT NULL, kind ENUM('in','out','break_start','break_end') NOT NULL, recorded_at DATETIME NOT NULL, lat DOUBLE NOT NULL, lng DOUBLE NOT NULL, accuracy DOUBLE NOT NULL, distance DOUBLE NOT NULL, photo MEDIUMBLOB NOT NULL, photo_hash CHAR(64) NOT NULL, status VARCHAR(20) NOT NULL, risk VARCHAR(255) NOT NULL, UNIQUE KEY one_event(employee_key,work_date,kind), KEY month_unit(month,unit_key)) ENGINE=InnoDB",
 "CREATE TABLE IF NOT EXISTS bo_live_audit (id BIGINT AUTO_INCREMENT PRIMARY KEY, actor BIGINT NOT NULL, event_id BIGINT NULL, action VARCHAR(40) NOT NULL, detail VARCHAR(255) NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB",
 "CREATE TABLE IF NOT EXISTS bo_live_attempts (bucket CHAR(64) PRIMARY KEY, attempts INT NOT NULL, started DATETIME NOT NULL) ENGINE=InnoDB"
  ,"CREATE TABLE IF NOT EXISTS bo_live_identity (identity_key VARCHAR(100) PRIMARY KEY, employee_code CHAR(7) NOT NULL UNIQUE) ENGINE=InnoDB"
 ] as $sql)bo_db()->exec($sql);
+al_ensure_event_kinds();
+}
+function al_ensure_event_kinds(){
+ $type=fn()=>strtolower((string)bo_exec("SHOW COLUMNS FROM bo_live_events LIKE 'kind'")->fetch()['Type']);
+ $current="enum('in','out','break_start','break_end')";
+ if($type()===$current)return;
+ if(!(int)bo_exec("SELECT GET_LOCK('adena_live_event_kinds_v2',10)")->fetchColumn())throw new RuntimeException('Migrasi jenis absen sedang diproses');
+ try{
+  $existing=$type();
+  if($existing===$current)return;
+  if($existing!=="enum('in','out')")throw new RuntimeException('Skema jenis absen tidak dikenal');
+  bo_db()->exec("ALTER TABLE bo_live_events MODIFY kind ENUM('in','out','break_start','break_end') NOT NULL");
+ }finally{bo_exec("SELECT RELEASE_LOCK('adena_live_event_kinds_v2')");}
+}
+function al_allowed_kinds(array $kinds): array {
+ $has=fn($kind)=>in_array($kind,$kinds,true);
+ if(!$has('in'))return $kinds?[]:['in'];
+ if($has('out'))return [];
+ if($has('break_end')&&!$has('break_start'))return [];
+ if($has('break_start'))return $has('break_end')?['out']:['break_end'];
+ return ['break_start','out'];
+}
+function al_kind_label(string $kind): string {
+ return ['in'=>'Masuk','break_start'=>'Mulai Istirahat','break_end'=>'Selesai Istirahat','out'=>'Pulang'][$kind]??$kind;
 }
 function al_codes(){
  $db=bo_db(); if(!(int)bo_exec("SELECT GET_LOCK('adena_live_codes_v2',10)")->fetchColumn())throw new RuntimeException('ID pegawai sedang diproses');
