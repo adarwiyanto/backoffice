@@ -90,6 +90,10 @@ function bo_api_request_connection(array $conn, string $endpoint, array $query=[
   $body=curl_exec($ch); $err=curl_error($ch); $code=(int)curl_getinfo($ch,CURLINFO_HTTP_CODE); curl_close($ch);
   if($body===false) { bo_log_sync($systemKey,'out',$endpoint,'GET','failed',$code,'',$err); return ['ok'=>false,'message'=>$err,'data'=>null,'status_code'=>$code]; }
   $json=json_decode($body,true); if(!is_array($json)) $json=['ok'=>false,'message'=>'Response bukan JSON','raw'=>$body];
+  if ($code < 200 || $code >= 300) {
+    $json['ok'] = false;
+    $json['message'] ??= 'HTTP '.$code;
+  }
   bo_log_sync($systemKey,'out',$endpoint,'GET',($json['ok']??false)?'success':'failed',$code,'',bo_redact_secret((string)$body));
   $json['status_code']=$code; return $json;
 }

@@ -5,7 +5,8 @@ require_once __DIR__.'/EmployeeSalary.php';
 
 function pd_api(array $connection, string $endpoint, array $query): array {
  $response = bo_api_request_connection($connection, 'api/backoffice/'.$endpoint.'.php', $query);
- if (empty($response['ok']) || !is_array($response['data'] ?? null)) {
+ if (empty($response['ok']) || !is_array($response['data'] ?? null)
+     || (array_key_exists('status', $response) && $response['status'] !== 'ok')) {
   throw new DomainException('API Dapur belum tersedia: '.$endpoint.'.');
  }
  return $response;
@@ -31,7 +32,8 @@ function pd_sales(array $connection, string $month): array {
  $start = $month.'-01';
  $end = date('Y-m-t', strtotime($start));
  $finance = pd_api($connection, 'financial_summary', ['month'=>$month,'include_rows'=>0])['data'];
- if (($finance['month'] ?? null) !== $month || !is_numeric($finance['internal_distribution_value'] ?? null)) {
+ if ((array_key_exists('status', $finance) && $finance['status'] !== 'ok')
+     || ($finance['month'] ?? null) !== $month || !is_numeric($finance['internal_distribution_value'] ?? null)) {
   throw new DomainException('Ringkasan keuangan Dapur tidak valid.');
  }
  // Read the paginated resources to include discounts and avoid the sales-list 500-row cap.

@@ -21,7 +21,16 @@ function pb_apply(string $month,array $s,array $post):void {
 
  case 'validate':if($d['status']!=='calculated')throw new DomainException('Simpan Semua dahulu.');if(json_encode($d['calculation'])!==json_encode((new BangkaPayrollEngine())->calculate(['draft'=>$d,'sources'=>$s])))throw new DomainException('Sumber berubah. Simpan Semua dahulu.');$d['status']='validated';break;
  case 'unlock':pf_unlock($d,$post);break;
- case 'lock':if(!in_array($d['status'],['calculated','validated'],true))throw new DomainException('Simpan Semua dahulu.');if(json_encode($d['calculation'])!==json_encode((new BangkaPayrollEngine())->calculate(['draft'=>$d,'sources'=>$s])))throw new DomainException('Sumber berubah. Simpan Semua dahulu.');$d['status']='locked';$d['finalized_at']=date('Y-m-d H:i:s');break;
+ case 'lock':
+  if (!isset($s['omset'], $s['finance']) || isset($s['errors']['reconciliation'])) {
+   throw new DomainException('Rekonsiliasi sumber omset belum lengkap.');
+  }
+  if (!in_array($d['status'], ['calculated','validated'], true)) throw new DomainException('Simpan Semua dahulu.');
+  $fresh = (new BangkaPayrollEngine())->calculate(['draft'=>$d, 'sources'=>$s]);
+  if (json_encode($d['calculation']) !== json_encode($fresh)) throw new DomainException('Sumber berubah. Simpan Semua dahulu.');
+  $d['status'] = 'locked';
+  $d['finalized_at'] = date('Y-m-d H:i:s');
+  break;
  default:throw new DomainException('Aksi tidak valid.');}
  if(!in_array($action,['save_components','calculate','validate','lock','unlock'],true)){$d['status']='draft';unset($d['calculation']);}
  $payload=json_encode($d,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);$uid=(int)(bo_user()['id']??0);$v=$r?$r['version']+1:0;
