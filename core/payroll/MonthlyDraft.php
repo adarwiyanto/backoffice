@@ -67,7 +67,9 @@ function pf_apply(string $month,array $s,array $post):void {if(!preg_match('/^\d
 if(!in_array($action,['validate','lock'],true))unset($d['validation']);if(!in_array($action,['save_components','calculate','validate','lock','unlock'],true)){unset($d['calculation'],$d['calculated_at']);$d['status']='draft';}if(in_array($action,['save_components','calculate'],true))$d['status']='calculated';if(in_array($action,['rule','unrule'],true))unset($d['regular_daily']);$payload=json_encode($d,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);$uid=(int)(bo_user()['id']??0);if($r)bo_exec('UPDATE bo_pf_monthly_draft SET payload=?,version=version+1,updated_by=?,updated_at=NOW() WHERE payroll_month=? AND unit_key=?',[$payload,$uid,$month,'belitung']);else bo_exec('INSERT INTO bo_pf_monthly_draft VALUES(?,?,?,0,?,NOW())',[$month,'belitung',$payload,$uid]);bo_exec('INSERT INTO bo_pf_monthly_revision(payroll_month,unit_key,version,action_key,payload,changed_by,changed_at) VALUES(?,?,?,?,?,?,NOW())',[$month,'belitung',$r?$r['version']+1:0,$action,$payload,$uid]);$db->commit();}catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}}
 
 function pf_validation_fingerprint(array $d,array $s):string {
- return hash('sha256',json_encode([$d['month'],$d['calculation'],$d['rules'],$d['catalog'],$s['daily'],$s['product_sales'],$s['leave'],$s['attendance']],JSON_THROW_ON_ERROR));
+ $inputs=[$d['month'],$d['calculation'],$d['rules'],$d['catalog'],$s['daily'],$s['product_sales'],$s['leave'],$s['attendance']];
+ if(isset($s['sales_version'])) $inputs[]=$s['sales_version'];
+ return hash('sha256',json_encode($inputs,JSON_THROW_ON_ERROR));
 }
 function pf_assert_ready(array $d,array $s,array $calc):void {
  if(empty($calc['complete']))throw new DomainException('Perhitungan belum lengkap.');

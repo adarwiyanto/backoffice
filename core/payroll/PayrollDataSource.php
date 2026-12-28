@@ -81,8 +81,12 @@ function pf_sources(string $month, string $branch = 'belitung'): array {
    $versions['daily'] = $data;
    return $data;
   });
-  if (count($versions) === 3 && !pf_sales_versions_match($versions)) {
-   $out['errors']['daily_reconciliation'] = 'Versi sumber penjualan berbeda atau belum tersedia.';
+  if (count($versions) === 3) {
+   if (!pf_sales_versions_match($versions)) {
+    $out['errors']['daily_reconciliation'] = 'Versi sumber penjualan berbeda atau belum tersedia.';
+   } elseif (($versions['daily']['version_status'] ?? null) === 'ok') {
+    $out['sales_version'] = $versions['daily']['data_version'];
+   }
   }
   if (isset($_GET['transactions'])) $read('transactions', function () use ($conn, $month, $versions) {
    $query = ['start_date'=>$month.'-01','end_date'=>date('Y-m-t',strtotime($month.'-01')),
