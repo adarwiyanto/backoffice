@@ -20,10 +20,19 @@ function pc_sync(string $branch): int {
  pc_schema();$db=bo_db();$lock='bo_catalog_'.$branch;
  if((int)bo_exec('SELECT GET_LOCK(?,0)',[$lock])->fetchColumn()!==1)throw new DomainException('Sinkronisasi sedang berjalan.');
  try {
-  $conn=pc_connection($branch);$after=0;$max=null;$total=null;$rows=[];
+  $conn=pc_connection($branch);$after=0;$max=null;$total=null;$rows=[];$version=null;
   do {
    $q=['paged'=>1,'limit'=>500,'after_id'=>$after];if($max!==null)$q['max_id']=$max;
+   if($version!==null)$q['data_version']=$version;
    $r=pc_api($conn,'products',$q);$p=$r['pagination']??null;
+   if (array_key_exists('version_status', $r) || $version !== null) {
+    $received = $r['data_version'] ?? null;
+    if (($r['version_status'] ?? null) !== 'ok' || ($r['version_scope'] ?? null) !== 'products'
+        || !is_string($received) || $received === '' || ($max !== null && $received !== $version)) {
+     throw new DomainException('Versi katalog belum tersedia atau berubah. Ulangi sinkronisasi.');
+    }
+    $version = $received;
+   }
    if(!is_array($p)||!isset($p['total'],$p['max_id'],$p['next_after_id'],$p['has_more']))throw new DomainException('API katalog belum mendukung pagination; pasang patch Adena.');
    if($max===null){$max=(int)$p['max_id'];$total=(int)$p['total'];}
    if($max!==(int)$p['max_id']||$total!==(int)$p['total'])throw new DomainException('Katalog berubah saat sinkronisasi. Ulangi.');
