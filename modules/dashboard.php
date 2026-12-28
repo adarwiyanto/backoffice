@@ -1,5 +1,7 @@
 <?php
 require_once __DIR__.'/../core/OperationalSummary.php';
+require_once __DIR__.'/../core/DashboardReads.php';
+if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
 $today = new DateTimeImmutable('today', new DateTimeZone('Asia/Jakarta'));
 $currentMonth = $today->modify('first day of this month');
 $previousMonth = $currentMonth->modify('-1 month');
@@ -19,8 +21,16 @@ $customValid = $customFrom && $customTo && $customFrom <= $customTo && strlen($c
 $customStart = $customFrom ? $customFrom->format('Y-m-d') : $today->format('Y-m-d');
 $customEnd = $customTo ? $customTo->format('Y-m-d') : $today->format('Y-m-d');
 $query = $customValid ? ['start_date'=>$customStart, 'end_date'=>$customEnd] : [];
-$stores = bo_ops_fetch_summaries('adena', $month, $query);
-$kitchens = bo_ops_fetch_summaries('dapur', $month, $query);
+$reads = new DashboardReads();
+$storeConnections = bo_connections_by_type('adena');
+$kitchenConnections = bo_connections_by_type('dapur');
+$summaryQuery = ['month'=>$month] + $query;
+$reads->fetch(array_map(
+ fn($conn) => [$conn, 'api/backoffice/dashboard_summary.php', $summaryQuery],
+ array_merge($storeConnections, $kitchenConnections)
+));
+$stores = bo_ops_read_summaries('adena', $storeConnections, $summaryQuery, [$reads, 'get']);
+$kitchens = bo_ops_read_summaries('dapur', $kitchenConnections, $summaryQuery, [$reads, 'get']);
 $storeFilter = is_string($_GET['store'] ?? null) ? $_GET['store'] : '';
 $branchInput = is_string($_GET['branch_id'] ?? null) ? $_GET['branch_id'] : '';
 $branchId = $branchInput === '' ? null : filter_var($branchInput, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]);
@@ -45,8 +55,8 @@ $windows = [
 foreach ($windows as &$window) $window = array_map(fn($date)=>$date->format('Y-m-d'), $window);
 unset($window);
 
-function bo_dash_revenue_request(array $row, array $query): array {
- $response = bo_api_request_connection($row['connection'], 'api/backoffice/dashboard_summary.php', $query);
+function bo_dash_revenue_request(DashboardReads $reads, array $row, array $query): array {
+ $response = $reads->get($row['connection'], 'api/backoffice/dashboard_summary.php', $query + ['view'=>'revenue']);
  $code = (int)($response['status_code'] ?? 0);
  $ok = !empty($response['ok']) && $code >= 200 && $code < 300;
  return array_replace($row, ['ok'=>$ok, 'data'=>$ok ? bo_ops_payload($response) : [],
@@ -57,7 +67,7 @@ $revenueRows = [];
 $revenueErrors = [];
 foreach ($invalidScope ? [] : $selectedStores as $row) {
  $row['requested_month'] = $month;
- if ($branchId !== null && $row['ok']) $row = bo_dash_revenue_request($row, ['month'=>$month, 'branch_id'=>$branchId] + $query);
+ if ($branchId !== null && $row['ok']) $row = bo_dash_revenue_request($reads, $row, ['month'=>$month, 'branch_id'=>$branchId] + $query);
  if (!$row['ok'] && $branchId !== null) $revenueErrors[] = $row['name'].': '.$row['message'];
  $metrics = [];
  foreach ($windows as $key=>$bounds) {
@@ -65,7 +75,7 @@ foreach ($invalidScope ? [] : $selectedStores as $row) {
   if ($branchId === null && $row['ok'] && !array_key_exists('revenue_periods', $row['data'])
       && $metric['status'] === 'missing' && in_array($key, ['current_month','previous_month'], true)) {
    $target = substr($bounds[0], 0, 7);
-   $source = $target === $month ? $row : bo_dash_revenue_request($row, ['month'=>$target]);
+   $source = $target === $month ? $row : bo_dash_revenue_request($reads, $row, ['month'=>$target]);
    $metric = bo_ops_revenue_period($source, 'current_month', $bounds);
   }
   $metrics[$key] = $metric;

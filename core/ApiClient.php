@@ -79,25 +79,59 @@ function bo_api_request(string $systemKey, string $endpoint, array $query=[]): a
 }
 
 function bo_api_request_connection(array $conn, string $endpoint, array $query=[]): array {
-  $systemKey=(string)($conn['system_key'] ?? $conn['system_type'] ?? 'unknown');
-  if(empty($conn['base_url'])) return ['ok'=>false,'message'=>'Base URL koneksi kosong','data'=>null,'status_code'=>0];
-  $url=rtrim($conn['base_url'],'/').'/'.ltrim($endpoint,'/');
-  if($query) $url.=(str_contains($url,'?')?'&':'?').http_build_query($query);
-  $token=bo_api_token_from_conn($conn);
-  $headers=['Accept: application/json']; if($token!=='') $headers[]='Authorization: Bearer '.$token;
-  $ch=curl_init($url);
-  curl_setopt_array($ch,[CURLOPT_RETURNTRANSFER=>true,CURLOPT_TIMEOUT=>18,CURLOPT_HTTPHEADER=>$headers]);
-  $body=curl_exec($ch); $err=curl_error($ch); $code=(int)curl_getinfo($ch,CURLINFO_HTTP_CODE); curl_close($ch);
-  if($body===false) { bo_log_sync($systemKey,'out',$endpoint,'GET','failed',$code,'',$err); return ['ok'=>false,'message'=>$err,'data'=>null,'status_code'=>$code]; }
-  $json=json_decode($body,true); if(!is_array($json)) $json=['ok'=>false,'message'=>'Response bukan JSON','raw'=>$body];
-  if ($code < 200 || $code >= 300) {
-    $json['ok'] = false;
-    $json['message'] ??= 'HTTP '.$code;
-  }
-  bo_log_sync($systemKey,'out',$endpoint,'GET',($json['ok']??false)?'success':'failed',$code,'',bo_redact_secret((string)$body));
-  $json['status_code']=$code; return $json;
+  $handle = bo_api_read_handle($conn, $endpoint, $query, 18000);
+  if ($handle === null) return bo_api_read_error('Base URL koneksi kosong');
+  $body = curl_exec($handle);
+  return bo_api_read_result($conn, $endpoint, $handle, $body);
 }
 
+function bo_api_read_error(string $message): array {
+  return ['ok'=>false, 'message'=>$message, 'data'=>null, 'status_code'=>0];
+}
+
+function bo_api_read_handle(array $conn, string $endpoint, array $query, int $timeoutMs, bool $dashboard = false): ?CurlHandle {
+  if (empty($conn['base_url'])) return null;
+  $url = rtrim($conn['base_url'], '/') . '/' . ltrim($endpoint, '/');
+  if ($query) $url .= (str_contains($url, '?') ? '&' : '?') . http_build_query($query);
+  $headers = ['Accept: application/json'];
+  $token = bo_api_token_from_conn($conn);
+  if ($token !== '') $headers[] = 'Authorization: Bearer ' . $token;
+  $handle = curl_init($url);
+  $options = [CURLOPT_RETURNTRANSFER=>true, CURLOPT_TIMEOUT_MS=>$timeoutMs, CURLOPT_HTTPHEADER=>$headers];
+  if ($dashboard) {
+    $options[CURLOPT_CONNECTTIMEOUT_MS] = min(2000, $timeoutMs);
+    $options[CURLOPT_ENCODING] = '';
+  }
+  curl_setopt_array($handle, $options);
+  return $handle;
+}
+
+function bo_api_read_result(array $conn, string $endpoint, CurlHandle $handle, string|false $body, bool $compactLog = false): array {
+  $systemKey = (string)($conn['system_key'] ?? $conn['system_type'] ?? 'unknown');
+  $code = (int)curl_getinfo($handle, CURLINFO_HTTP_CODE);
+  if ($body === false) {
+    $json = bo_api_read_error(curl_error($handle) ?: 'Koneksi API gagal');
+  } else {
+    $json = json_decode($body, true);
+    if (!is_array($json)) {
+      $json = ['ok'=>false, 'message'=>'Response bukan JSON'];
+      if (!$compactLog) $json['raw'] = $body;
+    }
+  }
+  if ($code < 200 || $code >= 300) {
+    $json['ok'] = false;
+    $json['message'] ??= 'HTTP ' . $code;
+  }
+  $ok = !empty($json['ok']);
+  $log = $compactLog ? json_encode([
+    'bytes' => $body === false ? 0 : strlen($body),
+    'curl_error' => curl_errno($handle),
+    'valid_json' => $body !== false && json_last_error() === JSON_ERROR_NONE,
+  ]) : ($body === false ? $json['message'] : $body);
+  bo_log_sync($systemKey, 'out', $endpoint, 'GET', $ok ? 'success' : 'failed', $code, '', $log);
+  $json['status_code'] = $code;
+  return $json;
+}
 
 function bo_api_request_connection_any(array $conn, array $endpoints, array $query=[]): array {
   $attempts=[]; $first=null;

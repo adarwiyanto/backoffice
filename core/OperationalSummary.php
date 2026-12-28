@@ -13,15 +13,18 @@ function bo_ops_unit_name(array $conn,array $data): string {
   return trim($name)!==''?$name:(string)($conn['system_name']??$conn['system_key']??'Koneksi');
 }
 function bo_ops_fetch_summaries(string $type,string $month,array $extra=[]): array {
+  return bo_ops_read_summaries($type, bo_connections_by_type($type), array_merge(['month'=>$month], $extra), 'bo_api_request_connection');
+}
+function bo_ops_read_summaries(string $type,array $connections,array $query,callable $read): array {
   $rows=[];
-  foreach(bo_connections_by_type($type) as $conn){
-    $res=bo_api_request_connection($conn,'api/backoffice/dashboard_summary.php',array_merge(['month'=>$month],$extra));
+  foreach($connections as $conn){
+    $res=$read($conn,'api/backoffice/dashboard_summary.php',$query);
     $ok = !empty($res['ok']) && (int)($res['status_code'] ?? 0) >= 200 && (int)$res['status_code'] < 300;
     $data = $ok ? bo_ops_payload($res) : [];
     if($type==='adena' && $ok){
       $hasEmployees=bo_ops_first($data,['employees_count','employee_count','active_employees'],null);
       if($hasEmployees===null){
-        $er=bo_api_request_connection($conn,'api/backoffice/employees.php');
+        $er=$read($conn,'api/backoffice/employees.php');
         if(!empty($er['ok'])&&is_array($er['data']??null)){
           $count=0;foreach($er['data'] as $emp){if(!is_array($emp))continue;$role=strtolower((string)($emp['role_key']??$emp['role']??''));if(in_array($role,['owner','superadmin'],true))continue;if(array_key_exists('is_active',$emp)&&(int)$emp['is_active']!==1)continue;$count++;}$data['employees_count']=$count;
         }
