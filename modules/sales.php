@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__.'/../core/OperationalSummary.php';
+require_once __DIR__.'/../core/AdenaPgkSalesReader.php';
 $start=$_GET['start_date']??date('Y-m-01');$end=$_GET['end_date']??date('Y-m-d');$source=$_GET['source']??'all';if(!preg_match('/^\d{4}-\d{2}-\d{2}$/',$start))$start=date('Y-m-01');if(!preg_match('/^\d{4}-\d{2}-\d{2}$/',$end))$end=date('Y-m-d');if($end<$start){$t=$start;$start=$end;$end=$t;}
 $rows=[];$errors=[];
 $offset = filter_var($_GET['offset'] ?? 0, FILTER_VALIDATE_INT, ['options'=>['min_range'=>0,'max_range'=>2147483500]]) ?: 0;
@@ -10,12 +11,21 @@ foreach (['adena','dapur'] as $type) {
  foreach (bo_connections_by_type($type) as $conn) {
   $query = ['start_date'=>$start,'end_date'=>$end];
   if ($type === 'adena') $query += ['paged'=>1,'limit'=>$limit,'offset'=>$offset];
-  $res = bo_api_request_connection($conn,'api/backoffice/sales_list.php',$query);
-  if (empty($res['ok'])) {
-   $errors[] = (string)($conn['system_name']??$conn['system_key']).': '.($res['message']??'gagal');
-   continue;
+  if ($type === 'adena' && AdenaPgkSalesReader::supports($conn)) {
+   try {
+    $data = AdenaPgkSalesReader::transactions($conn, $start, $end, $offset, $limit);
+   } catch (DomainException $error) {
+    $errors[] = 'Adena Pangkal Pinang: '.$error->getMessage();
+    continue;
+   }
+  } else {
+   $res = bo_api_request_connection($conn,'api/backoffice/sales_list.php',$query);
+   if (empty($res['ok'])) {
+    $errors[] = (string)($conn['system_name']??$conn['system_key']).': '.($res['message']??'gagal');
+    continue;
+   }
+   $data = bo_ops_payload($res);
   }
-  $data = bo_ops_payload($res);
   if ($type === 'adena') {
    $more = $more || !empty($data['pagination']['has_more']);
    if ($offset > 0 && !isset($data['pagination'])) continue;

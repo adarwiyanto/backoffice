@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__.'/../ProductCatalog.php';
+require_once __DIR__.'/../AdenaPgkSalesReader.php';
 require_once __DIR__.'/../Payroll.php';
 require_once __DIR__.'/EmployeeSalary.php';
 function pf_assert_api_revenue_status(array $data, string $field = 'status'): void {
@@ -102,7 +103,9 @@ function pf_sources(string $month, string $branch = 'belitung'): array {
    return $data['sales_revenue'];
   });
   $read('daily', function () use ($conn, $month, $branch, &$versions, &$out) {
-   $data = pc_api($conn, 'payroll_daily', ['month'=>$month])['data'];
+   $data = $branch === 'bangka' && AdenaPgkSalesReader::supports($conn)
+    ? AdenaPgkSalesReader::daily($conn, $month)
+    : pc_api($conn, 'payroll_daily', ['month'=>$month])['data'];
    if (($data['month'] ?? null) !== $month || !is_array($data['products'] ?? null)) {
     throw new DomainException('Periode atau data produk omset harian tidak valid.');
    }
@@ -138,13 +141,15 @@ function pf_sources(string $month, string $branch = 'belitung'): array {
   } elseif ($branch === 'belitung' && isset($versions['daily'])) {
    $out['errors']['daily_reconciliation'] = 'Omset harian belum dapat direkonsiliasi dengan Dashboard dan Keuangan.';
   }
-  if (isset($_GET['transactions'])) $read('transactions', function () use ($conn, $month, $versions) {
+  if (isset($_GET['transactions'])) $read('transactions', function () use ($conn, $month, $branch, $versions) {
    $query = ['start_date'=>$month.'-01','end_date'=>date('Y-m-t',strtotime($month.'-01')),
     'paged'=>1,'limit'=>100,'offset'=>max(0,(int)($_GET['offset']??0))];
    if (isset($_GET['sales_version']) && is_string($_GET['sales_version'])) {
     $query['data_version'] = $_GET['sales_version'];
    }
-   $data = pc_api($conn,'sales_list',$query)['data'];
+   $data = $branch === 'bangka' && AdenaPgkSalesReader::supports($conn)
+    ? AdenaPgkSalesReader::transactions($conn, $query['start_date'], $query['end_date'], $query['offset'], $query['limit'])
+    : pc_api($conn,'sales_list',$query)['data'];
    if (!isset($data['pagination'])) throw new DomainException('API transaksi belum mendukung pagination.');
    if (isset($versions['omset']) && !pf_sales_versions_match([$versions['omset'],$data])) {
     throw new DomainException('Versi transaksi berbeda dari Dashboard. Muat ulang transaksi.');
