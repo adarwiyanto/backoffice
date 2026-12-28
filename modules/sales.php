@@ -7,13 +7,15 @@ $offset = filter_var($_GET['offset'] ?? 0, FILTER_VALIDATE_INT, ['options'=>['mi
 $limit = 100;
 $more = false;
 foreach (['adena','dapur'] as $type) {
- if ($source !== 'all' && $source !== $type) continue;
+ if ($source !== 'all' && $source !== $type && !($source === 'bangka' && $type === 'adena')) continue;
  foreach (bo_connections_by_type($type) as $conn) {
+  $isPgk = $type === 'adena' && AdenaPgkSalesReader::supports($conn);
+  if ($source === 'bangka' && !$isPgk) continue;
   $query = ['start_date'=>$start,'end_date'=>$end];
   if ($type === 'adena') $query += ['paged'=>1,'limit'=>$limit,'offset'=>$offset];
-  if ($type === 'adena' && AdenaPgkSalesReader::supports($conn)) {
+  if ($isPgk) {
    try {
-    $data = AdenaPgkSalesReader::transactions($conn, $start, $end, $offset, $limit);
+    $data = AdenaPgkSalesReader::newestTransactions($conn, $start, $end, $offset, $limit);
    } catch (DomainException $error) {
     $errors[] = 'Adena Pangkal Pinang: '.$error->getMessage();
     continue;
@@ -45,7 +47,7 @@ $total=array_sum(array_map(fn($r)=>(float)($r['total']??0),$rows));
 ?>
 <style>.sales-modal{position:fixed;inset:0;background:rgba(15,23,42,.55);display:none;align-items:center;justify-content:center;z-index:1000;padding:20px}.sales-modal.open{display:flex}.sales-modal-box{background:#fff;border-radius:14px;max-width:760px;width:100%;max-height:85vh;overflow:auto;padding:20px}.sales-detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 18px}.sales-detail-grid div{padding:7px 0;border-bottom:1px solid #eef2f7}.sales-items{margin-top:14px}@media(max-width:650px){.sales-detail-grid{grid-template-columns:1fr}}</style>
 <div class="page-title"><div><h1>Lihat Penjualan</h1><div class="muted">Daftar transaksi toko dan dapur. Penjualan toko memakai nilai laporan main.</div></div></div>
-<form class="filters card" method="get"><input type="hidden" name="p" value="sales"><div><label>Dari</label><input type="date" name="start_date" value="<?=e($start)?>"></div><div><label>Sampai</label><input type="date" name="end_date" value="<?=e($end)?>"></div><div><label>Sumber</label><select name="source"><option value="all" <?=$source==='all'?'selected':''?>>Semua</option><option value="adena" <?=$source==='adena'?'selected':''?>>Toko</option><option value="dapur" <?=$source==='dapur'?'selected':''?>>Dapur</option></select></div><div><button class="btn primary">Tampilkan</button></div></form>
+<form class="filters card" method="get"><input type="hidden" name="p" value="sales"><div><label>Dari</label><input type="date" name="start_date" value="<?=e($start)?>"></div><div><label>Sampai</label><input type="date" name="end_date" value="<?=e($end)?>"></div><div><label>Sumber</label><select name="source"><option value="all" <?=$source==='all'?'selected':''?>>Semua</option><option value="adena" <?=$source==='adena'?'selected':''?>>Toko</option><option value="bangka" <?=$source==='bangka'?'selected':''?>>Adena Bangka</option><option value="dapur" <?=$source==='dapur'?'selected':''?>>Dapur</option></select></div><div><button class="btn primary">Tampilkan</button></div></form>
 <div class="grid section"><div class="card metric"><div class="label">Transaksi Ditampilkan</div><div class="value"><?=number_format(count($rows),0,',','.')?></div></div><div class="card metric"><div class="label">Total Ditampilkan</div><div class="value"><?=money_id($total)?></div></div></div>
 <div class="table-wrap section"><table><thead><tr><th>Tanggal</th><th>Sumber</th><th>No Transaksi</th><th>Tujuan/Customer</th><th>Jenis</th><th>Total</th><th></th></tr></thead><tbody><?php foreach($rows as $i=>$r): $payload=htmlspecialchars(json_encode($r,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES),ENT_QUOTES,'UTF-8'); ?><tr><td><?=e($r['date']??'-')?></td><td><?=e($r['_unit'])?></td><td><?=e($r['transaction_no']??'-')?></td><td><?=e($r['destination']??$r['customer']??'-')?></td><td><?=e($r['sale_type']??($r['_type']==='adena'?'Penjualan toko':'Penjualan dapur'))?></td><td><?=money_id($r['total']??0)?></td><td><button type="button" class="btn js-sale-detail" data-row="<?=$payload?>">Detail</button></td></tr><?php endforeach;if(!$rows):?><tr><td colspan="7">Belum ada penjualan pada periode ini.</td></tr><?php endif;?></tbody></table></div>
 <?php if ($offset > 0 || $more): ?>

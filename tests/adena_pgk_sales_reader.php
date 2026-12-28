@@ -24,6 +24,31 @@ $payload['rows'][0]['date'] = $day.' 23:59:59';
 $page = AdenaPgkSalesReader::transactionPage($payload, $day, $day, 1, 1);
 pgk_check($page['rows'] === $payload['rows'], 'next page retains sales through the end of the requested day');
 
+$source = range(1, 230);
+$requests = [];
+$read = static function (array $connection, string $start, string $end, int $offset, int $limit) use (&$requests, &$source): array {
+ $requests[] = [$offset, $limit];
+ return [
+  'rows'=>array_slice($source, $offset, $limit),
+  'pagination'=>['total'=>count($source), 'offset'=>$offset, 'has_more'=>$offset + $limit < count($source)],
+ ];
+};
+$first = AdenaPgkSalesReader::newestTransactions([], $day, $day, 0, 100, $read);
+pgk_check($requests === [[0, 1], [130, 100]] && $first['rows'] === range(230, 131) && $first['pagination']['has_more'],
+ 'the first page reads the newest 100 of 230 PGK transactions');
+$second = AdenaPgkSalesReader::newestTransactions([], $day, $day, 100, 100, $read);
+$third = AdenaPgkSalesReader::newestTransactions([], $day, $day, 200, 100, $read);
+pgk_check($second['rows'] === range(130, 31) && $second['pagination']['offset'] === 100
+ && $third['rows'] === range(30, 1) && !$third['pagination']['has_more'],
+ 'earlier pages cover the remaining transactions without overlap');
+$pastEnd = AdenaPgkSalesReader::newestTransactions([], $day, $day, 300, 100, $read);
+pgk_check($pastEnd['rows'] === [] && !$pastEnd['pagination']['has_more'], 'offset past the last page stays empty');
+$source = [1];
+$requests = [];
+$single = AdenaPgkSalesReader::newestTransactions([], $day, $day, 0, 100, $read);
+pgk_check($single['rows'] === [1] && $requests === [[0, 1]] && !$single['pagination']['has_more'],
+ 'one transaction needs only the initial request');
+
 $daily = [
  'month'=>'2026-12', 'net_sales'=>10000,
  'rows'=>[['date'=>$day, 'transactions'=>1, 'net_sales'=>10000]],

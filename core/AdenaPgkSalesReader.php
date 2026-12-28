@@ -22,6 +22,30 @@ final class AdenaPgkSalesReader {
   return $page;
  }
 
+ public static function newestTransactions(
+  array $connection, string $start, string $end, int $offset, int $limit,
+  ?callable $read = null
+ ): array {
+  $read ??= [self::class, 'transactions'];
+  $page = $read($connection, $start, $end, 0, 1);
+  $total = $page['pagination']['total'];
+  $size = min($limit, max(0, $total - $offset));
+  if ($size === 0) {
+   $page['rows'] = [];
+  } elseif ($total > 1) {
+   // The PGK API slices the oldest-first list. Address the page from the end.
+   $sourceOffset = $total - $offset - $size;
+   $page = $read($connection, $start, $end, $sourceOffset, $size);
+   if ($page['pagination']['total'] !== $total) {
+    throw new DomainException('Jumlah transaksi AdenaPGK berubah saat dibaca. Muat ulang penjualan.');
+   }
+   $page['rows'] = array_reverse($page['rows']);
+  }
+  $page['pagination']['offset'] = $offset;
+  $page['pagination']['has_more'] = $offset + $size < $total;
+  return $page;
+ }
+
  public static function daily(array $connection, string $month): array {
   return self::dailyPayload(pc_api($connection, 'payroll_daily', ['month'=>$month])['data'], $month);
  }
