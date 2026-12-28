@@ -72,6 +72,7 @@ function pf_validation_fingerprint(array $d,array $s):string {
  return hash('sha256',json_encode($inputs,JSON_THROW_ON_ERROR));
 }
 function pf_assert_ready(array $d,array $s,array $calc):void {
+ if(isset($s['daily_through']))throw new DomainException('Omset bulan berjalan masih sementara. Validasi dan finalisasi tersedia setelah periode ditutup.');
  if(empty($calc['complete']))throw new DomainException('Perhitungan belum lengkap.');
  if(!isset($s['omset'],$s['finance'])||(isset($s['errors']['reconciliation'])||isset($s['errors']['daily_reconciliation'])))throw new DomainException('Rekonsiliasi sumber omset belum lengkap.');
  foreach(['unallocated_admin','unallocated_special','unallocated_kpi'] as $key)if(($calc[$key]??0)>0)throw new DomainException('Masih ada anggaran insentif yang belum dialokasikan.');

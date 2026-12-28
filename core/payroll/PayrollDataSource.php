@@ -8,20 +8,50 @@ function pf_assert_api_revenue_status(array $data, string $field = 'status'): vo
  }
 }
 
-function pf_daily_rows_complete(array $data, string $month): bool {
+function pf_revenue_number($value): bool {
+ return is_numeric($value) && is_finite((float)$value);
+}
+
+function pf_daily_rows_complete(array $data, string $month, ?string $through = null): bool {
  $rows = $data['rows'] ?? null;
- if (!is_array($rows) || count($rows) !== (int)date('t', strtotime($month.'-01'))) return false;
+ $through ??= date('Y-m-t', strtotime($month.'-01'));
+ if (!is_array($rows) || count($rows) !== (int)substr($through, 8, 2)) return false;
  $dates = [];
  foreach ($rows as $row) {
   if (!is_array($row)) return false;
   $date = $row['date'] ?? null;
   if (!is_string($date) || !preg_match('/^'.preg_quote($month,'/').'-([0-2][0-9]|3[01])$/D', $date)
       || !checkdate((int)substr($month,5,2), (int)substr($date,8,2), (int)substr($month,0,4))
-      || isset($dates[$date]) || !is_numeric($row['net_sales'] ?? null)
+      || $date > $through || isset($dates[$date]) || !pf_revenue_number($row['net_sales'] ?? null)
       || (array_key_exists('status', $row) && $row['status'] !== 'ok')) return false;
   $dates[$date] = true;
  }
  return true;
+}
+
+function pf_belitung_daily_through(array $data, string $month, DateTimeImmutable $now): ?string {
+ $wib = new DateTimeZone('Asia/Jakarta');
+ $today = $now->setTimezone($wib)->format('Y-m-d');
+ $currentMonth = substr($today, 0, 7);
+ $partial = ($data['status'] ?? null) === 'partial';
+ if (!$partial) pf_assert_api_revenue_status($data);
+ if ($partial ? $month !== $currentMonth : $month >= $currentMonth) {
+  throw new DomainException('Status omset harian tidak sesuai periode WIB.');
+ }
+ if ($partial || array_key_exists('version_status', $data)) {
+  $asOf = $data['as_of'] ?? null;
+  $timestamp = is_string($asOf) ? DateTimeImmutable::createFromFormat(DATE_ATOM, $asOf) : false;
+  if (!$timestamp || $timestamp->format(DATE_ATOM) !== $asOf || ($data['timezone'] ?? null) !== $wib->getName()) {
+   throw new DomainException('Waktu sumber omset harian tidak valid.');
+  }
+  if ($timestamp->setTimezone($wib)->format('Y-m-d') !== $today) {
+   throw new DomainException('Sumber omset harian kedaluwarsa atau tanggal WIB tidak sesuai.');
+  }
+  if ($partial && ($data['version_status'] ?? null) !== 'ok') {
+   throw new DomainException('Versi sumber omset harian sementara belum tersedia.');
+  }
+ }
+ return $partial ? $today : null;
 }
 
 function pf_sales_versions_match(array $sources): bool {
@@ -54,7 +84,7 @@ function pf_sources(string $month, string $branch = 'belitung'): array {
    pf_assert_api_revenue_status($data);
    if (!is_array($monthData) || ($monthData['period'] ?? null) !== $month
        || (array_key_exists('revenue_periods', $data) && !isset($monthData['status']))
-       || !empty($data['errors']['month_sales']) || !is_numeric($data['revenue_month'] ?? null)) {
+       || !empty($data['errors']['month_sales']) || !pf_revenue_number($data['revenue_month'] ?? null)) {
     throw new DomainException('Omset dashboard tidak valid.');
    }
    pf_assert_api_revenue_status($monthData);
@@ -65,19 +95,37 @@ function pf_sources(string $month, string $branch = 'belitung'): array {
    $data = pc_api($conn, 'financial_summary', ['month'=>$month,'include_rows'=>0])['data'];
    pf_assert_api_revenue_status($data);
    pf_assert_api_revenue_status($data, 'sales_status');
-   if (($data['month'] ?? null) !== $month || !is_numeric($data['sales_revenue'] ?? null)) {
+   if (($data['month'] ?? null) !== $month || !pf_revenue_number($data['sales_revenue'] ?? null)) {
     throw new DomainException('Omset keuangan tidak valid.');
    }
    $versions['finance'] = $data;
    return $data['sales_revenue'];
   });
-  $read('daily', function () use ($conn, $month, &$versions) {
+  $read('daily', function () use ($conn, $month, $branch, &$versions, &$out) {
    $data = pc_api($conn, 'payroll_daily', ['month'=>$month])['data'];
-   pf_assert_api_revenue_status($data);
-   if (($data['month'] ?? null) !== $month || !is_array($data['products'] ?? null)
-       || !pf_daily_rows_complete($data, $month)) {
+   if (($data['month'] ?? null) !== $month || !is_array($data['products'] ?? null)) {
+    throw new DomainException('Periode atau data produk omset harian tidak valid.');
+   }
+   $through = null;
+   if ($branch === 'belitung') {
+    $through = pf_belitung_daily_through($data, $month, new DateTimeImmutable());
+    foreach ($data['products'] as $product) {
+     if (!is_array($product) || !pf_revenue_number($product['product_id'] ?? null) || !pf_revenue_number($product['omzet'] ?? null)) {
+      throw new DomainException('Omset per produk tidak valid.');
+     }
+    }
+   } else {
+    pf_assert_api_revenue_status($data);
+   }
+   if (!pf_daily_rows_complete($data, $month, $through)) {
     throw new DomainException('Omset harian belum lengkap.');
    }
+   if ($branch === 'belitung' && array_key_exists('version_status', $data)
+       && (!pf_revenue_number($data['net_sales'] ?? null)
+           || abs($data['net_sales'] - array_sum(array_column($data['rows'], 'net_sales'))) > .01)) {
+    throw new DomainException('Total omset pada respons harian tidak valid.');
+   }
+   if ($through !== null) $out['daily_through'] = $through;
    $versions['daily'] = $data;
    return $data;
   });
@@ -87,6 +135,8 @@ function pf_sources(string $month, string $branch = 'belitung'): array {
    } elseif (($versions['daily']['version_status'] ?? null) === 'ok') {
     $out['sales_version'] = $versions['daily']['data_version'];
    }
+  } elseif ($branch === 'belitung' && isset($versions['daily'])) {
+   $out['errors']['daily_reconciliation'] = 'Omset harian belum dapat direkonsiliasi dengan Dashboard dan Keuangan.';
   }
   if (isset($_GET['transactions'])) $read('transactions', function () use ($conn, $month, $versions) {
    $query = ['start_date'=>$month.'-01','end_date'=>date('Y-m-t',strtotime($month.'-01')),
